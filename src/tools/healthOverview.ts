@@ -8,6 +8,7 @@ import { listWorkouts, summarizeWorkouts } from './workouts.js';
 import { listDailyMetrics } from './dailyMetrics.js';
 import { nutritionSummary } from './nutrition.js';
 import { energyBalanceForOverview } from './energy.js';
+import { bodyVsLabsSummary } from './bodyLabs.js';
 
 function goalProgress(profile: HealthProfile, latest?: BodyScan, first?: BodyScan, labs?: ReturnType<typeof latestLabValues>) {
   const rows: { metric: string; start?: number; current?: number; target: number; remaining?: number }[] = [];
@@ -28,7 +29,7 @@ export function registerHealthOverviewTools(server: McpServer): void {
 
   server.tool(
     'get_health_overview',
-    '一次拿到健康全貌：健康档案和目标、最新身体检测及变化、目标进度、最新验血结果、最近 7 天饮食 vs 目标（不足 / 超标）、热量收支（更长期间用 get_energy_balance）、最近 7 天和 28 天运动统计、近期体重和日常数据，以及数据缺口提醒。每次健康相关对话先调用这个。',
+    '一次拿到健康全貌：健康档案和目标、最新身体检测及变化、目标进度、最新验血结果、验血与身体检测的配对比对（bodyVsLabs）、最近 7 天饮食 vs 目标（不足 / 超标）、热量收支（更长期间用 get_energy_balance）、最近 7 天和 28 天运动统计、近期体重和日常数据，以及数据缺口提醒。每次健康相关对话先调用这个。',
     { date: dateSchema.optional().describe('以哪天为「今天」，默认今天') },
     async ({ date }) => {
       const today = date ?? todayStr();
@@ -70,6 +71,7 @@ export function registerHealthOverviewTools(server: McpServer): void {
         } : null,
         goalProgress: goalProgress(profile, latest, first, labValues),
         labs: labs.length ? { latestReportDate: labs[0].date, latestValues: labValues } : null,
+        bodyVsLabs: labs.length && scans.length ? bodyVsLabsSummary(labs, scans) : null,
         nutritionLast7Days: { ...nutrition, daily: undefined },
         energyBalanceLast7Days: energyBalanceForOverview(nutrition.daily, scans, profile, workouts7, metrics, today),
         workouts: {
@@ -107,4 +109,5 @@ mywallet-mcp 同时是用户的个人理财和健康管理数据库。
 13. 健康档案的 goals 有 lower_cholesterol 时，goalNotes 里写着用户的降胆固醇计划（蛋黄、饱和脂肪、纤维、燕麦、蔬菜水果、坚果等）。聊饮食、推荐吃什么、看外卖或菜单时都按这份计划给建议。
 14. 每次 log_meal 后看返回的 cholesterolPlan：用一两句话带出 reminders（饱和脂肪快超标 / 已超标、胆固醇超标、纤维不够要补青菜、燕麦、水果、豆类或原味杏仁），并给下一餐一个具体建议。没有 reminders 就简单称赞做得好的地方。不要每次都重复整份计划。
 15. 用户一天说完所有餐、或问「今天吃得怎样」时，也要对照饱和脂肪、胆固醇和纤维三项给结论。
+16. 分析血脂或体脂时看 get_health_overview 的 bodyVsLabs：每次验血配对前后 30 天内最近的身体检测。把内脏脂肪、腰围、躯干脂肪、体脂率和 TG、HDL、TG/HDL（mmol/L）、LDL、肝酶、尿酸放在一起比较，说明身体变化有没有反映在血液指标上。TG/HDL（mmol/L）约 <0.9 理想、>1.3 要注意。
 `.trim();
