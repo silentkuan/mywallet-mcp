@@ -1,7 +1,10 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { collectionPath, fetchCollection, upsertDoc, upsertDocPlain } from '../firestore.js';
-import { TaskInstance, TaskTemplate, TaskCompletion, TaskCategory, DailyNutrition, MealRecord, WaterIntakeRecord, TravelPlan } from '../types.js';
+import { TaskInstance, TaskTemplate, TaskCompletion, TaskCategory, DailyNutrition, MealRecord, TravelPlan } from '../types.js';
+import { HEALTH_COLLECTIONS, listHealthDocs, todayStr as healthToday } from './healthCommon.js';
+import { loadHealthProfile } from './healthProfile.js';
+import { waterDay, waterGoalMl, WaterLog } from './nutrition.js';
 
 const INSTANCES_COLLECTION = 'taskInstances';
 const TEMPLATES_COLLECTION = 'taskTemplates';
@@ -9,7 +12,6 @@ const COMPLETIONS_COLLECTION = 'taskCompletions';
 const CATEGORIES_COLLECTION = 'taskCategories';
 const NUTRITION_COLLECTION = 'dailyNutrition';
 const MEALS_COLLECTION = 'mealRecords';
-const WATER_COLLECTION = 'waterIntakeRecords';
 const TRAVEL_COLLECTION = 'travelPlans';
 
 function todayStr(): string {
@@ -253,7 +255,6 @@ export function registerLifeDashboardTools(server: McpServer): void {
       // ── Nutrition ──
       const nutritionPath = collectionPath(NUTRITION_COLLECTION);
       const mealsPath = collectionPath(MEALS_COLLECTION);
-      const waterPath = collectionPath(WATER_COLLECTION);
 
       const allNutrition = (await fetchCollection(nutritionPath)) as unknown as DailyNutrition[];
       const todayNutrition = allNutrition.find((n: DailyNutrition) => n.date === today);
@@ -261,9 +262,10 @@ export function registerLifeDashboardTools(server: McpServer): void {
       const allMeals = (await fetchCollection(mealsPath)) as unknown as MealRecord[];
       const todayMeals = allMeals.filter(m => m.date === today);
 
-      const allWaters = (await fetchCollection(waterPath)) as unknown as WaterIntakeRecord[];
-      const todayWaters = allWaters.filter(w => w.date === today);
-      const todayWaterMl = todayWaters.reduce((acc, w) => acc + (w.amountMl || 0), 0);
+      // Water lives in the health collection shared with log_water and the web health page;
+      // the goal is the profile's waterMl target, dated in the user's time zone like log_water.
+      const water = await waterDay(healthToday());
+      const waterProgress = { current: water.totalMl, goal: water.goalMl, percentage: water.percentage };
 
       // ── Nutrition progress ──
       let nutritionProgress = null;
@@ -271,7 +273,7 @@ export function registerLifeDashboardTools(server: McpServer): void {
         nutritionProgress = {
           calories: { current: todayNutrition.calories, goal: todayNutrition.caloriesGoal, percentage: todayNutrition.caloriesGoal > 0 ? Math.round((todayNutrition.calories / todayNutrition.caloriesGoal) * 100) : 0 },
           protein: { current: todayNutrition.proteinG, goal: todayNutrition.proteinGoalG, percentage: todayNutrition.proteinGoalG > 0 ? Math.round((todayNutrition.proteinG / todayNutrition.proteinGoalG) * 100) : 0 },
-          water: { current: todayWaterMl, goal: todayNutrition.waterGoalMl, percentage: todayNutrition.waterGoalMl > 0 ? Math.round((todayWaterMl / todayNutrition.waterGoalMl) * 100) : 0 },
+          water: waterProgress,
         };
       }
 
@@ -297,7 +299,7 @@ export function registerLifeDashboardTools(server: McpServer): void {
         nutrition: nutritionProgress || {
           calories: { current: 0, goal: 0, percentage: 0 },
           protein: { current: 0, goal: 0, percentage: 0 },
-          water: { current: todayWaterMl, goal: 2000, percentage: Math.round((todayWaterMl / 2000) * 100) },
+          water: waterProgress,
         },
         meals: todayMeals,
         activeTravel: activeTravel || null,
@@ -369,9 +371,25 @@ export function registerLifeDashboardTools(server: McpServer): void {
             avgProtein: Math.round(weekNutrition.reduce((s, n) => s + n.proteinG, 0) / weekNutrition.length),
             avgFat: Math.round(weekNutrition.reduce((s, n) => s + n.fatG, 0) / weekNutrition.length),
             avgCarbs: Math.round(weekNutrition.reduce((s, n) => s + n.carbsG, 0) / weekNutrition.length),
-            avgWaterMl: Math.round(weekNutrition.reduce((s, n) => s + n.waterMl, 0) / weekNutrition.length),
           }
         : null;
+
+      // ── Water (shared health collection; average over the days that have a log) ──
+      const [weekWater, profileForGoal] = await Promise.all([
+        listHealthDocs<WaterLog>(HEALTH_COLLECTIONS.water, start, end),
+        loadHealthProfile(),
+      ]);
+      const goalMl = waterGoalMl(profileForGoal);
+      const waterByDay: Record<string, number> = {};
+      for (const w of weekWater) waterByDay[w.date] = (waterByDay[w.date] ?? 0) + (w.amountMl || 0);
+      const waterTotals = Object.values(waterByDay);
+      const waterSummary = {
+        goalMl,
+        daysLogged: waterTotals.length,
+        daysMetGoal: waterTotals.filter(v => v >= goalMl).length,
+        avgMlOnLoggedDays: waterTotals.length ? Math.round(waterTotals.reduce((a, b) => a + b, 0) / waterTotals.length) : null,
+        byDay: waterByDay,
+      };
 
       // ── Daily breakdown ──
       const dailyBreakdown: Record<string, { tasks: { total: number; completed: number }; meals: number }> = {};
@@ -416,6 +434,7 @@ export function registerLifeDashboardTools(server: McpServer): void {
           completionRate: total > 0 ? Math.round((completed / total) * 100) : 0,
         },
         nutrition: avgNutrition,
+        water: waterSummary,
         dailyBreakdown,
       };
 
