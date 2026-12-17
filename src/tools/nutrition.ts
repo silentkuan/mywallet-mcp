@@ -20,6 +20,33 @@ export type Meal = {
 
 export type WaterLog = { id: string; date: string; amountMl: number; recordedAt: string; source?: string };
 
+const DEFAULT_WATER_GOAL_ML = 2500;
+
+/** Daily water goal: the profile's waterMl.min, else the default. */
+export function waterGoalMl(profile: HealthProfile): number {
+  return effectiveTargets(profile).waterMl?.min ?? DEFAULT_WATER_GOAL_ML;
+}
+
+/** One day's water: every entry, the total and how far it is from the daily goal (the profile's waterMl.min). */
+export async function waterDay(date: string, profile?: HealthProfile) {
+  const [entries, p] = await Promise.all([
+    listHealthDocs<WaterLog>(WATER, date, date),
+    profile ? Promise.resolve(profile) : loadHealthProfile(),
+  ]);
+  entries.sort((a, b) => (a.recordedAt ?? '').localeCompare(b.recordedAt ?? ''));
+  const totalMl = entries.reduce((s, w) => s + (w.amountMl || 0), 0);
+  const goalMl = waterGoalMl(p);
+  return {
+    date,
+    totalMl,
+    goalMl,
+    remainingMl: Math.max(0, goalMl - totalMl),
+    percentage: goalMl > 0 ? Math.round((totalMl / goalMl) * 100) : 0,
+    status: evaluate(totalMl, { min: goalMl }),
+    entries: entries.map(({ id, amountMl, recordedAt, source }) => ({ id, amountMl, recordedAt, source })),
+  };
+}
+
 export type Food = {
   id: string; name: string; aliases?: string[]; serving: string; brand?: string; notes?: string;
   createdAt: string; updatedAt?: string;
@@ -272,18 +299,37 @@ export function registerNutritionTools(server: McpServer): void {
 
   server.tool(
     'log_water',
-    '记录喝水，自动累加到当天总量。',
+    '记录喝水，自动累加到当天总量。返回当天总量、每日目标和还差多少。网页健康页的喝水卡片读写同一份数据。',
     {
       date: dateSchema.optional().describe('默认今天'),
-      amountMl: z.number().min(0).describe('喝水量（毫升）'),
+      amountMl: z.number().positive().max(5000).describe('喝水量（毫升）'),
       source: z.enum(['manual', 'reminder_auto', 'quick_button']).optional().default('manual'),
     },
     async ({ date, amountMl, source }) => {
       const id = generateId('water');
       const water: WaterLog = { id, date: date ?? todayStr(), amountMl, source, recordedAt: nowISO() };
       await saveHealthDoc(WATER, id, water as unknown as Record<string, unknown>);
-      const all = await listHealthDocs<WaterLog>(WATER, water.date, water.date);
-      return jsonResult({ success: true, water, dailyWaterMl: all.reduce((s, w) => s + (w.amountMl || 0), 0) });
+      const day = await waterDay(water.date);
+      return jsonResult({ success: true, water, dailyWaterMl: day.totalMl, goalMl: day.goalMl, remainingMl: day.remainingMl, percentage: day.percentage });
+    }
+  );
+
+  server.tool(
+    'get_water',
+    '查看某一天的喝水：每一笔记录（含 id）、总量、每日目标（健康档案 nutritionTargets.waterMl.min，默认 2500ml）和还差多少。要删除记错的一笔时先用这个拿 id。',
+    { date: dateSchema.optional().describe('默认今天') },
+    async ({ date }) => jsonResult(await waterDay(date ?? todayStr()))
+  );
+
+  server.tool(
+    'delete_water',
+    '删除一笔记错的喝水记录（id 从 get_water 或 log_water 拿）。返回删除后当天的总量。',
+    { waterId: z.string().describe('喝水记录 ID，例如 water-1797...') },
+    async ({ waterId }) => {
+      const existing = await getHealthDoc<WaterLog>(WATER, waterId);
+      if (!existing) return jsonResult({ success: false, error: `Water log ${waterId} not found` });
+      await deleteHealthDoc(WATER, waterId);
+      return jsonResult({ success: true, deleted: existing, day: await waterDay(existing.date) });
     }
   );
 
