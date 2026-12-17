@@ -5,7 +5,7 @@ import {
   dateSchema, generateId, nowISO, todayStr, addDays, round, jsonResult, mergePatch, emptyTotals, evaluate,
   optionalNutrientShape, saveHealthDoc, listHealthDocs, getHealthDoc, deleteHealthDoc,
 } from './healthCommon.js';
-import { loadHealthProfile, effectiveTargets } from './healthProfile.js';
+import { loadHealthProfile, effectiveTargets, HealthProfile } from './healthProfile.js';
 
 const MEALS = HEALTH_COLLECTIONS.meals;
 const WATER = HEALTH_COLLECTIONS.water;
@@ -134,6 +134,28 @@ export async function nutritionSummary(startDate: string, endDate: string) {
   };
 }
 
+// When lowering cholesterol is a goal, log_meal tells the AI where the day stands on the
+// three levers that matter (saturated fat, dietary cholesterol, fiber) so it can remind the
+// user in the same reply. The plan itself lives in the profile's goalNotes.
+export function cholesterolPlanCheck(profile: HealthProfile, totals?: Partial<NutrientTotals>) {
+  if (!profile.goals?.includes('lower_cholesterol')) return undefined;
+  const t = effectiveTargets(profile);
+  const sat = totals?.saturatedFatG ?? 0, chol = totals?.cholesterolMg ?? 0, fiber = totals?.fiberG ?? 0;
+  const satMax = t.saturatedFatG?.max, cholMax = t.cholesterolMg?.max, fiberMin = t.fiberG?.min;
+  const reminders: string[] = [];
+  if (satMax !== undefined && sat > satMax) reminders.push(`饱和脂肪今天 ${round(sat, 1)} g，已超过 ${satMax} g：接下来避开炸物、椰浆咖喱汁、肥肉、芝士牛油和甜品。`);
+  else if (satMax !== undefined && sat > satMax * 0.7) reminders.push(`饱和脂肪今天 ${round(sat, 1)} g，只剩约 ${round(satMax - sat, 1)} g：下一餐选清淡、不炸的。`);
+  if (cholMax !== undefined && chol > cholMax) reminders.push(`食物胆固醇今天 ${Math.round(chol)} mg，已超过 ${cholMax} mg：今天不要再吃蛋黄、虾和内脏。`);
+  if (fiberMin !== undefined && fiber < fiberMin) reminders.push(`纤维今天 ${round(fiber, 1)} g，还差约 ${round(fiberMin - fiber, 1)} g：补青菜、燕麦、水果、豆类或一小把原味杏仁。`);
+  return {
+    goal: 'lower_cholesterol',
+    planNotes: profile.goalNotes,
+    today: { saturatedFatG: round(sat, 1), saturatedFatMax: satMax, cholesterolMg: Math.round(chol), cholesterolMax: cholMax, fiberG: round(fiber, 1), fiberMin },
+    reminders,
+    instruction: '回覆记录结果时用一两句话带出 reminders（没有就简单称赞做得好的地方），并依 planNotes 的降胆固醇计划给下一餐一个具体建议；不要每次都重复整份计划。',
+  };
+}
+
 export function registerNutritionTools(server: McpServer): void {
 
   server.tool(
@@ -174,8 +196,9 @@ export function registerNutritionTools(server: McpServer): void {
         ...nutrients, recordedAt: nowISO(),
       };
       await saveHealthDoc(MEALS, id, meal as Record<string, unknown>);
-      const day = await nutritionSummary(rest.date, rest.date);
-      return jsonResult({ success: true, meal, dayTotals: day.daily[0]?.totals, dayVsTarget: day.vsTarget });
+      const [day, profile] = await Promise.all([nutritionSummary(rest.date, rest.date), loadHealthProfile()]);
+      const totals = day.daily[0]?.totals;
+      return jsonResult({ success: true, meal, dayTotals: totals, dayVsTarget: day.vsTarget, cholesterolPlan: cholesterolPlanCheck(profile, totals) });
     }
   );
 

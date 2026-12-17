@@ -102,4 +102,9 @@ mywallet-mcp 同时是用户的个人理财和健康管理数据库。
 10. 用户在健身房、问今天练什么、说「下一个」「第 N 组完成」「这个几 kg」时，先调用 get_coach_mode('gym-coach') 和 get_training_context，照里面的模式执行；每组完成后用 log_set 记录。
 11. 用户发 Apple Watch / Apple Health 运动截图时，用 merge_workout_summary 合并到当天的 workout（不要再用 log_workout 另建一笔）；返回 ambiguous 就问用户是哪一笔。
 12. 用户要新增或修改教练方式时，用 upsert_coach_mode（先 get_coach_mode 拿目前内容，改好后传完整 instructions）。
+
+降胆固醇饮食计划：
+13. 健康档案的 goals 有 lower_cholesterol 时，goalNotes 里写着用户的降胆固醇计划（蛋黄、饱和脂肪、纤维、燕麦、蔬菜水果、坚果等）。聊饮食、推荐吃什么、看外卖或菜单时都按这份计划给建议。
+14. 每次 log_meal 后看返回的 cholesterolPlan：用一两句话带出 reminders（饱和脂肪快超标 / 已超标、胆固醇超标、纤维不够要补青菜、燕麦、水果、豆类或原味杏仁），并给下一餐一个具体建议。没有 reminders 就简单称赞做得好的地方。不要每次都重复整份计划。
+15. 用户一天说完所有餐、或问「今天吃得怎样」时，也要对照饱和脂肪、胆固醇和纤维三项给结论。
 `.trim();
