@@ -118,7 +118,7 @@ function frozenReader(old: DocStore) {
     }
     return p;
   };
-  const wrap = (e: unknown) => new Error(`OLD_DB_UNAVAILABLE: cannot read the old Firestore data (${e instanceof Error ? e.message : e})`);
+  const wrap = (e: unknown) => new Error(`${'OLD_DB_UNAVAILABLE'}: cannot read the old Firestore data (${e instanceof Error ? e.message : e})`);
   return {
     collection: (path: string) => remember(cols, path, async () => {
       try {
@@ -138,9 +138,19 @@ function frozenReader(old: DocStore) {
   };
 }
 
+const OLD_DB_UNAVAILABLE = 'OLD_DB_UNAVAILABLE';
+const isOldDbDown = (e: unknown) => e instanceof Error && e.message.startsWith(OLD_DB_UNAVAILABLE);
+// Ids the apps generate for new records: <prefix>-<ms timestamp>-<random>
+const NEW_RECORD_ID = /^[A-Za-z]+-(\d{13})-[a-z0-9]{1,10}$/;
+
 export function createPgStore(
   connectionString: string,
-  options: { fallback?: DocStore } = {},
+  options: {
+    fallback?: DocStore;
+    // While the old DB cannot be read, still accept brand-new records whose id was generated after this time
+    // (nothing can have been written to the old DB since), so logging keeps working. Everything else waits.
+    newRecordsSince?: number;
+  } = {},
 ): DocStore & { ready: Promise<void>; pool: pg.Pool } {
   const pool = new pg.Pool({ connectionString, max: 10 });
   pool.on('error', err => console.error('[pg] idle client error:', err.message));
@@ -161,8 +171,26 @@ export function createPgStore(
     const r = await client.query(`SELECT data FROM docs WHERE path = $1${lock ? ' FOR UPDATE' : ''}`, [path]);
     if (r.rows[0]) return r.rows[0].data;
     if (!old || await isDeleted(client, path)) return undefined;
-    return old.doc(path);
+    try {
+      return await old.doc(path);
+    } catch (e) {
+      // Old DB unreadable: answer from Postgres only. Writes based on this are guarded in applyWrites.
+      if (isOldDbDown(e) && options.newRecordsSince) { warnDegraded(); return undefined; }
+      throw e;
+    }
   }
+
+  let lastWarn = 0;
+  function warnDegraded(): void {
+    if (Date.now() - lastWarn < 60_000) return;
+    lastWarn = Date.now();
+    console.warn('[db] old Firestore data unreadable — serving Postgres data only, accepting new records only');
+  }
+
+  const isNewRecord = (path: string) => {
+    const m = NEW_RECORD_ID.exec(lastOf(path));
+    return !!m && !!options.newRecordsSince && Number(m[1]) >= options.newRecordsSince;
+  };
 
   async function readCollection(path: string, limit?: number): Promise<QuerySnapshot> {
     await ready;
@@ -170,10 +198,14 @@ export function createPgStore(
     const rows = (await pool.query(`SELECT id, data FROM docs WHERE parent = $1`, [parent])).rows as { id: string; data: DocData }[];
     const merged = new Map<string, DocData>();
     if (old) {
-      const [oldDocs, deleted] = await Promise.all([
-        old.collection(parent),
-        pool.query(`SELECT path FROM deleted_docs WHERE parent = $1`, [parent]),
-      ]);
+      let oldDocs: Map<string, DocData> = new Map();
+      try {
+        oldDocs = await old.collection(parent);
+      } catch (e) {
+        if (!(isOldDbDown(e) && options.newRecordsSince)) throw e;
+        warnDegraded();
+      }
+      const deleted = await pool.query(`SELECT path FROM deleted_docs WHERE parent = $1`, [parent]);
       const gone = new Set(deleted.rows.map(r => lastOf(r.path)));
       for (const [id, data] of oldDocs) if (!gone.has(id)) merged.set(id, data);
     }
@@ -187,7 +219,22 @@ export function createPgStore(
   async function applyWrites(client: Queryable, writes: Write[]): Promise<void> {
     // Never shadow old data we have not been able to see: with the fallback on, every written collection
     // must be readable from the old DB first (else e.g. a fresh settings/main would hide the real one).
-    if (old) await Promise.all([...new Set(writes.map(w => parentOf(w.path)))].map(c => old.collection(c)));
+    if (old) {
+      for (const c of new Set(writes.map(w => parentOf(w.path)))) {
+        try {
+          await old.collection(c);
+        } catch (e) {
+          if (!isOldDbDown(e) || !options.newRecordsSince) throw e;
+          // Old DB unreadable: only brand-new records, or ones already created in Postgres, may be written
+          for (const w of writes.filter(x => parentOf(x.path) === c)) {
+            const inPg = (await client.query(`SELECT 1 FROM docs WHERE path = $1`, [w.path])).rowCount! > 0;
+            if (!inPg && !(w.op === 'set' && isNewRecord(w.path))) {
+              throw new Error(`${OLD_DB_UNAVAILABLE}: ${w.path} may already exist in the old data, which cannot be read right now`);
+            }
+          }
+        }
+      }
+    }
     for (const w of writes) {
       if (w.op === 'set') {
         await client.query(

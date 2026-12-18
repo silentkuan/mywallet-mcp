@@ -25,7 +25,7 @@ function createStore(): DocStore {
   };
   if (config.DB_BACKEND === 'postgres') return createPgStore(config.DATABASE_URL!);
   // Transition: writes only to Postgres, old Firestore data still visible until it has been imported
-  if (config.DB_BACKEND === 'hybrid') return createPgStore(config.DATABASE_URL!, { fallback: firestore() });
+  if (config.DB_BACKEND === 'hybrid') return createPgStore(config.DATABASE_URL!, { fallback: firestore(), newRecordsSince: config.DB_NEW_RECORDS_SINCE });
   return firestore();
 }
 
