@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { db } from '../firebase.js';
+import type { DocRef } from '../pgStore.js';
 import { config } from '../config.js';
 import { encryptionService } from '../encryption.js';
 import { collectionPath, preparePayload } from '../firestore.js';
@@ -87,7 +88,7 @@ function setStyle(settings: UserSettings, type: CategoryType, name: string, styl
 }
 
 interface RawTx {
-  ref: FirebaseFirestore.DocumentReference;
+  ref: DocRef;
   raw: Record<string, unknown>;
   data: Record<string, unknown> | null; // null = could not decrypt
 }

@@ -1,8 +1,9 @@
 import { initializeApp, cert, getApps } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { config } from './config.js';
+import { createPgStore, type DocStore } from './pgStore.js';
 
-// Initialize Firebase Admin SDK once.
+// Firebase Admin is always initialised: the web data API verifies Firebase login tokens with it.
 // Admin SDK bypasses App Check and Firestore security rules entirely —
 // access control is enforced here by pinning to TARGET_USER_ID from env.
 if (getApps().length === 0) {
@@ -15,6 +16,14 @@ if (getApps().length === 0) {
   });
 }
 
-const db = getFirestore();
-db.settings({ ignoreUndefinedProperties: true });
+// User data store: local Postgres, or the old Firestore DB (same API, so switching back is one env change).
+function createStore(): DocStore {
+  if (config.DB_BACKEND === 'postgres') return createPgStore(config.DATABASE_URL!);
+  const firestore = getFirestore();
+  firestore.settings({ ignoreUndefinedProperties: true });
+  return firestore as unknown as DocStore;
+}
+
+const db = createStore();
+console.log(`[db] backend: ${config.DB_BACKEND}`);
 export { db };

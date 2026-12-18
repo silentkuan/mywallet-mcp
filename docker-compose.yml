@@ -4,16 +4,43 @@ services:
     container_name: mywallet-mcp
     restart: always
     ports:
-      - "3000:3000"
+      # Only nginx on the host reaches it
+      - "127.0.0.1:3000:3000"
     volumes:
       - /root/.openclaw/workspace:/root/.openclaw/workspace:rw
       # Claude checker on the host (mywalletAI/claude-verifier) — cross-checks pullback alerts
       - /run/claude-verifier:/run/claude-verifier
     env_file:
       - .env
+    environment:
+      # DB_BACKEND (postgres | firestore) is set in .env; this is where Postgres lives when it is used
+      DATABASE_URL: postgres://mywallet:${POSTGRES_PASSWORD:-unset}@mywallet-db:5432/mywallet
+    depends_on:
+      mywallet-db:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 10s
+
+  # Local database for all user data (replaces Firestore). No published port: only the MCP container reaches it.
+  mywallet-db:
+    image: postgres:17-alpine
+    container_name: mywallet-db
+    restart: always
+    environment:
+      POSTGRES_DB: mywallet
+      POSTGRES_USER: mywallet
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - mywallet-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mywallet -d mywallet"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  mywallet-pgdata:
