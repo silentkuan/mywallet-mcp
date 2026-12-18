@@ -170,16 +170,16 @@ export function cholesterolPlanCheck(profile: HealthProfile, totals?: Partial<Nu
   const sat = totals?.saturatedFatG ?? 0, chol = totals?.cholesterolMg ?? 0, fiber = totals?.fiberG ?? 0;
   const satMax = t.saturatedFatG?.max, cholMax = t.cholesterolMg?.max, fiberMin = t.fiberG?.min;
   const reminders: string[] = [];
-  if (satMax !== undefined && sat > satMax) reminders.push(`饱和脂肪今天 ${round(sat, 1)} g，已超过 ${satMax} g：接下来避开炸物、椰浆咖喱汁、肥肉、芝士牛油和甜品。`);
+  if (satMax !== undefined && sat > satMax) reminders.push(`饱和脂肪今天 ${round(sat, 1)} g，超过 ${satMax} g。一天超标没关系，看一周平均；之后照平常的计划吃就好，不用刻意少吃来补。`);
   else if (satMax !== undefined && sat > satMax * 0.7) reminders.push(`饱和脂肪今天 ${round(sat, 1)} g，只剩约 ${round(satMax - sat, 1)} g：下一餐选清淡、不炸的。`);
-  if (cholMax !== undefined && chol > cholMax) reminders.push(`食物胆固醇今天 ${Math.round(chol)} mg，已超过 ${cholMax} mg：今天不要再吃蛋黄、虾和内脏。`);
-  if (fiberMin !== undefined && fiber < fiberMin) reminders.push(`纤维今天 ${round(fiber, 1)} g，还差约 ${round(fiberMin - fiber, 1)} g：补青菜、燕麦、水果、豆类或一小把原味杏仁。`);
+  if (cholMax !== undefined && chol > cholMax) reminders.push(`食物胆固醇今天 ${Math.round(chol)} mg，超过参考上限 ${cholMax} mg。偶尔一天没关系，饮食胆固醇对 LDL 的影响比饱和脂肪小；蛋平均一天 1 颗就好。`);
+  if (fiberMin !== undefined && fiber < fiberMin) reminders.push(`纤维目前 ${round(fiber, 1)} g（目标 ${fiberMin} g）：燕麦、两样菜、水果或一小把坚果都能补，不用每天水煮菜。`);
   return {
     goal: 'lower_cholesterol',
     planNotes: profile.goalNotes,
     today: { saturatedFatG: round(sat, 1), saturatedFatMax: satMax, cholesterolMg: Math.round(chol), cholesterolMax: cholMax, fiberG: round(fiber, 1), fiberMin },
     reminders,
-    instruction: '回覆记录结果时用一两句话带出 reminders（没有就简单称赞做得好的地方），并依 planNotes 的降胆固醇计划给下一餐一个具体建议；不要每次都重复整份计划。',
+    instruction: '回覆记录结果时用一两句话带出 reminders（没有就简单称赞做得好的地方），并依 planNotes 的降胆固醇计划给下一餐一个具体建议；不要每次都重复整份计划。语气要轻松：计划看一周平均，一天超标不要说成严重，也不要叫用户隔天补救；用户说想吃某样东西时，直接回答可不可以、算不算重口味额度，不要附加一堆条件。',
   };
 }
 
