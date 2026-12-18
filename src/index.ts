@@ -31,9 +31,12 @@ import { startInvestmentScheduler } from './pullbackChecker.js';
 import { registerHerTools } from './tools/her.js';
 import { startHerScheduler } from './herReminder.js';
 import { registerOpenclawFileRoutes } from './openclawFilesRoutes.js';
+import { createDbApi } from './dbApi.js';
 
 // Set up Express HTTP server with StreamableHTTP transport
 const app = express();
+// Web app data API — mounted before the global JSON parser so it can use its own body limit
+app.use('/api/db', createDbApi());
 app.use(express.json());
 
 // Bearer token auth middleware — protects /mcp; /health remains public
