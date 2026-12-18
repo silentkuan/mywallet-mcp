@@ -25,15 +25,16 @@ const envSchema = z.object({
   // Claude checker on the host (same one the web backend uses), to cross-check pullback alerts
   VERIFIER_SOCKET: z.string().default('/run/claude-verifier/verifier.sock'),
   VERIFIER_TOKEN: z.string().optional(),
-  // Where user data lives. 'postgres' = local DB on the VPS (needs DATABASE_URL); 'firestore' = old Firebase DB.
-  DB_BACKEND: z.enum(['firestore', 'postgres']).default('firestore'),
+  // Where user data lives. 'postgres' = local DB on the VPS (needs DATABASE_URL); 'firestore' = old Firebase DB;
+  // 'hybrid' = transition: all writes go to Postgres, reads fall back to the (now read-only) Firestore data.
+  DB_BACKEND: z.enum(['firestore', 'postgres', 'hybrid']).default('firestore'),
   DATABASE_URL: z.string().optional(),
   // Web data API (/api/db): Firebase uids allowed to use it (comma separated, TARGET_USER_ID is always allowed)
   // and the browser origins allowed to call it.
   DB_ALLOWED_UIDS: z.string().default(''),
   DB_CORS_ORIGINS: z.string().default('https://mywallet.skdev.tech'),
-}).refine(c => c.DB_BACKEND !== 'postgres' || !!c.DATABASE_URL, {
-  message: 'DATABASE_URL is required when DB_BACKEND=postgres',
+}).refine(c => c.DB_BACKEND === 'firestore' || !!c.DATABASE_URL, {
+  message: 'DATABASE_URL is required when DB_BACKEND is postgres or hybrid',
   path: ['DATABASE_URL'],
 });
 

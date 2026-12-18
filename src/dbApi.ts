@@ -60,6 +60,11 @@ const handle = (fn: (req: AuthedRequest, res: Response) => Promise<void>) =>
   (req: AuthedRequest, res: Response) => {
     fn(req, res).catch(err => {
       if (err instanceof BadRequest) { res.status(400).json({ error: 'invalid-argument', message: err.message }); return; }
+      // Transition mode and the old Firestore data cannot be read (e.g. its daily quota is used up): nothing is saved
+      if (err instanceof Error && err.message.startsWith('OLD_DB_UNAVAILABLE')) {
+        res.status(503).json({ error: 'unavailable', message: 'Old data temporarily unavailable, nothing was saved. Try again later.' });
+        return;
+      }
       console.error('[db-api]', err);
       res.status(500).json({ error: 'internal' });
     });

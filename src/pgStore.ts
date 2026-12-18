@@ -90,56 +90,132 @@ CREATE TABLE IF NOT EXISTS docs (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS docs_parent_idx ON docs (parent);
+-- Documents deleted while the old Firestore DB is still read as a fallback (so they do not reappear from it)
+CREATE TABLE IF NOT EXISTS deleted_docs (
+  path       text PRIMARY KEY,
+  parent     text NOT NULL,
+  deleted_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS deleted_docs_parent_idx ON deleted_docs (parent);
 `;
 
 type Queryable = pg.Pool | pg.PoolClient;
 
-async function applyWrites(client: Queryable, writes: Write[]): Promise<void> {
-  for (const w of writes) {
-    if (w.op === 'set') {
-      await client.query(
-        `INSERT INTO docs (path, parent, id, data, updated_at) VALUES ($1, $2, $3, $4, now())
-         ON CONFLICT (path) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
-        [w.path, parentOf(w.path), lastOf(w.path), JSON.stringify(clean(w.data))],
-      );
-    } else if (w.op === 'update') {
-      // Like Firestore update(): shallow merge, fails if the document does not exist
-      const r = await client.query(`UPDATE docs SET data = data || $2::jsonb, updated_at = now() WHERE path = $1`,
-        [w.path, JSON.stringify(clean(w.data))]);
-      if (r.rowCount === 0) throw new Error(`5 NOT_FOUND: No document to update: ${w.path}`);
-    } else {
-      await client.query(`DELETE FROM docs WHERE path = $1`, [w.path]);
+/**
+ * Transition mode: the old Firestore DB is read-only and only read where Postgres has nothing.
+ * Postgres wins when it has the document; documents deleted here are recorded in deleted_docs.
+ * Firestore no longer changes (nothing writes to it), so each document/collection is read once and kept in memory.
+ */
+function frozenReader(old: DocStore) {
+  const docs = new Map<string, Promise<DocData | undefined>>();
+  const cols = new Map<string, Promise<Map<string, DocData>>>();
+  const remember = <T>(map: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> => {
+    let p = map.get(key);
+    if (!p) {
+      p = load();
+      map.set(key, p);
+      p.catch(() => map.delete(key)); // do not keep failures (e.g. quota exhausted) — retry next time
     }
-  }
+    return p;
+  };
+  const wrap = (e: unknown) => new Error(`OLD_DB_UNAVAILABLE: cannot read the old Firestore data (${e instanceof Error ? e.message : e})`);
+  return {
+    collection: (path: string) => remember(cols, path, async () => {
+      try {
+        const snap = await old.collection(path).get();
+        return new Map(snap.docs.map(d => [d.id, d.data()] as [string, DocData]));
+      } catch (e) { throw wrap(e); }
+    }),
+    doc: (path: string) => remember(docs, path, async () => {
+      // A document already read as part of its collection needs no extra read
+      const col = cols.get(parentOf(path));
+      if (col) return (await col).get(lastOf(path));
+      try {
+        const snap = await old.doc(path).get();
+        return snap.exists ? snap.data() : undefined;
+      } catch (e) { throw wrap(e); }
+    }),
+  };
 }
 
-export function createPgStore(connectionString: string): DocStore & { ready: Promise<void>; pool: pg.Pool } {
+export function createPgStore(
+  connectionString: string,
+  options: { fallback?: DocStore } = {},
+): DocStore & { ready: Promise<void>; pool: pg.Pool } {
   const pool = new pg.Pool({ connectionString, max: 10 });
   pool.on('error', err => console.error('[pg] idle client error:', err.message));
   const ready = pool.query(SCHEMA).then(() => undefined);
   ready.catch(err => console.error('[pg] schema init failed:', err.message));
+  const old = options.fallback ? frozenReader(options.fallback) : null;
 
   const snapshot = (ref: DocRef, data: DocData | undefined): DocSnapshot => ({
     id: ref.id, ref, exists: data !== undefined, data: () => data,
   });
 
+  async function isDeleted(client: Queryable, path: string): Promise<boolean> {
+    return (await client.query(`SELECT 1 FROM deleted_docs WHERE path = $1`, [path])).rowCount! > 0;
+  }
+
   async function readDoc(client: Queryable, path: string, lock = false): Promise<DocData | undefined> {
     await ready;
     const r = await client.query(`SELECT data FROM docs WHERE path = $1${lock ? ' FOR UPDATE' : ''}`, [path]);
-    return r.rows[0]?.data;
+    if (r.rows[0]) return r.rows[0].data;
+    if (!old || await isDeleted(client, path)) return undefined;
+    return old.doc(path);
   }
 
   async function readCollection(path: string, limit?: number): Promise<QuerySnapshot> {
     await ready;
-    const r = await pool.query(
-      `SELECT id, data FROM docs WHERE parent = $1 ORDER BY id${limit ? ' LIMIT ' + Math.max(1, Math.floor(limit)) : ''}`,
-      [segments(path).join('/')],
-    );
-    const docs = r.rows.map(row => {
-      const ref = docRef(`${segments(path).join('/')}/${row.id}`);
-      return { id: row.id as string, ref, exists: true, data: () => row.data as DocData };
-    });
+    const parent = segments(path).join('/');
+    const rows = (await pool.query(`SELECT id, data FROM docs WHERE parent = $1`, [parent])).rows as { id: string; data: DocData }[];
+    const merged = new Map<string, DocData>();
+    if (old) {
+      const [oldDocs, deleted] = await Promise.all([
+        old.collection(parent),
+        pool.query(`SELECT path FROM deleted_docs WHERE parent = $1`, [parent]),
+      ]);
+      const gone = new Set(deleted.rows.map(r => lastOf(r.path)));
+      for (const [id, data] of oldDocs) if (!gone.has(id)) merged.set(id, data);
+    }
+    for (const row of rows) merged.set(row.id, row.data);
+    let ids = [...merged.keys()].sort();
+    if (limit) ids = ids.slice(0, Math.max(1, Math.floor(limit)));
+    const docs = ids.map(id => ({ id, ref: docRef(`${parent}/${id}`), exists: true, data: () => merged.get(id)! }));
     return { docs, empty: docs.length === 0, size: docs.length };
+  }
+
+  async function applyWrites(client: Queryable, writes: Write[]): Promise<void> {
+    // Never shadow old data we have not been able to see: with the fallback on, every written collection
+    // must be readable from the old DB first (else e.g. a fresh settings/main would hide the real one).
+    if (old) await Promise.all([...new Set(writes.map(w => parentOf(w.path)))].map(c => old.collection(c)));
+    for (const w of writes) {
+      if (w.op === 'set') {
+        await client.query(
+          `INSERT INTO docs (path, parent, id, data, updated_at) VALUES ($1, $2, $3, $4, now())
+           ON CONFLICT (path) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+          [w.path, parentOf(w.path), lastOf(w.path), JSON.stringify(clean(w.data))],
+        );
+        if (old) await client.query(`DELETE FROM deleted_docs WHERE path = $1`, [w.path]);
+      } else if (w.op === 'update') {
+        // Like Firestore update(): shallow merge, fails if the document does not exist
+        const r = await client.query(`UPDATE docs SET data = data || $2::jsonb, updated_at = now() WHERE path = $1`,
+          [w.path, JSON.stringify(clean(w.data))]);
+        if (r.rowCount === 0) {
+          const base = old && !(await isDeleted(client, w.path)) ? await old.doc(w.path) : undefined;
+          if (!base) throw new Error(`5 NOT_FOUND: No document to update: ${w.path}`);
+          await client.query(
+            `INSERT INTO docs (path, parent, id, data, updated_at) VALUES ($1, $2, $3, $4, now())`,
+            [w.path, parentOf(w.path), lastOf(w.path), JSON.stringify({ ...base, ...clean(w.data) })],
+          );
+        }
+      } else {
+        await client.query(`DELETE FROM docs WHERE path = $1`, [w.path]);
+        if (old) {
+          await client.query(`INSERT INTO deleted_docs (path, parent) VALUES ($1, $2) ON CONFLICT (path) DO NOTHING`,
+            [w.path, parentOf(w.path)]);
+        }
+      }
+    }
   }
 
   async function commit(writes: Write[]): Promise<void> {

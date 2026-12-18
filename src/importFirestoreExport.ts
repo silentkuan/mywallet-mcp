@@ -1,14 +1,15 @@
 // One-off: load a Firestore export (firestore-full.json from /root/backups/firestore-export.cjs) into Postgres.
 // Usage (inside the container): node dist/importFirestoreExport.js < firestore-full.json
 //   --dry-run   only count what would be written
-// Upserts by path, so running it twice is safe. Documents already in Postgres that are not in the export are kept.
+// Only fills gaps: a document already in Postgres (written since the switch) or deleted there (deleted_docs) is left
+// alone, so the newer data always wins. Running it twice is safe.
 import pg from 'pg';
 import { SCHEMA } from './pgStore.js';
 
 interface ExportNode { data: Record<string, unknown> | null; sub?: Record<string, Record<string, ExportNode>> }
 
 const dryRun = process.argv.includes('--dry-run');
-const stats = { docs: 0, timestamps: 0, refs: 0, other: 0 };
+const stats = { docs: 0, inserted: 0, keptNewer: 0, timestamps: 0, refs: 0, other: 0 };
 
 // Values the export script tagged (Firestore-only types) become plain JSON the apps can read
 function untag(v: unknown): unknown {
@@ -52,11 +53,13 @@ async function main(): Promise<void> {
     await client.query(SCHEMA);
     await client.query('BEGIN');
     for (const r of rows) {
-      await client.query(
-        `INSERT INTO docs (path, parent, id, data, updated_at) VALUES ($1, $2, $3, $4, now())
-         ON CONFLICT (path) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+      const res = await client.query(
+        `INSERT INTO docs (path, parent, id, data, updated_at)
+         SELECT $1, $2, $3, $4::jsonb, now() WHERE NOT EXISTS (SELECT 1 FROM deleted_docs WHERE path = $1)
+         ON CONFLICT (path) DO NOTHING`,
         [r.path, r.parent, r.id, JSON.stringify(r.data)],
       );
+      if (res.rowCount) stats.inserted++; else stats.keptNewer++;
     }
     await client.query('COMMIT');
   } catch (e) {

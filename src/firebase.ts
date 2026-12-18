@@ -18,10 +18,15 @@ if (getApps().length === 0) {
 
 // User data store: local Postgres, or the old Firestore DB (same API, so switching back is one env change).
 function createStore(): DocStore {
+  const firestore = () => {
+    const fs = getFirestore();
+    fs.settings({ ignoreUndefinedProperties: true });
+    return fs as unknown as DocStore;
+  };
   if (config.DB_BACKEND === 'postgres') return createPgStore(config.DATABASE_URL!);
-  const firestore = getFirestore();
-  firestore.settings({ ignoreUndefinedProperties: true });
-  return firestore as unknown as DocStore;
+  // Transition: writes only to Postgres, old Firestore data still visible until it has been imported
+  if (config.DB_BACKEND === 'hybrid') return createPgStore(config.DATABASE_URL!, { fallback: firestore() });
+  return firestore();
 }
 
 const db = createStore();
