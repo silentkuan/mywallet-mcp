@@ -22,6 +22,7 @@ export interface SupplementPlanItem {
   active: boolean;           // false = planned but not reminded yet (e.g. not bought)
   keywords?: string[];       // other names that count as taken (supplement logs and meals)
   foodId?: string;           // a meal using this food counts as taken (e.g. daily nuts)
+  startDate?: string;        // first day it is expected (set when created active or activated); adherence counts from here
   notes?: string;
 }
 
@@ -108,12 +109,14 @@ export function registerSupplementPlanTools(server: McpServer): void {
       const idx = id ? plan.findIndex(i => i.id === id) : -1;
       let item: SupplementPlanItem;
       if (idx >= 0) {
-        item = stripUndefined({ ...plan[idx], ...fields }) as SupplementPlanItem;
+        const activating = fields.active === true && !plan[idx].active;
+        item = stripUndefined({ ...plan[idx], ...fields, ...(activating ? { startDate: todayStr() } : {}) }) as SupplementPlanItem;
         plan[idx] = item;
       } else {
         let newId = id || slugify(fields.name) || generateId('supp-plan');
         if (plan.some(i => i.id === newId)) newId = generateId('supp-plan');
-        item = stripUndefined({ ...fields, id: newId, active: fields.active ?? true }) as SupplementPlanItem;
+        const isActive = fields.active ?? true;
+        item = stripUndefined({ ...fields, id: newId, active: isActive, startDate: isActive ? todayStr() : undefined }) as SupplementPlanItem;
         plan.push(item);
       }
       await savePlan(profile, plan);
@@ -173,7 +176,7 @@ export function registerSupplementPlanTools(server: McpServer): void {
 
   server.tool(
     'get_supplement_adherence',
-    '统计一段期间（默认最近 30 天）每项补充品吃了几天。',
+    '统计一段期间（默认最近 30 天）每项补充品吃了几天（从该项目的 startDate 开始算）。',
     { startDate: dateSchema.optional(), endDate: dateSchema.optional() },
     async ({ startDate, endDate }) => {
       const end = endDate ?? todayStr();
@@ -184,8 +187,9 @@ export function registerSupplementPlanTools(server: McpServer): void {
       const days: string[] = [];
       for (let d = start; d <= end; d = addDays(d, 1)) days.push(d);
       const items = plan.map(item => {
-        const taken = days.filter(d => takenBy(item, logs.filter(l => l.date === d), meals.filter(m => m.date === d)));
-        return { id: item.id, name: item.name, active: item.active, daysTaken: taken.length, days: days.length, missed: days.filter(d => !taken.includes(d)) };
+        const expected = !item.active && !item.startDate ? [] : days.filter(d => !item.startDate || d >= item.startDate);
+        const taken = expected.filter(d => takenBy(item, logs.filter(l => l.date === d), meals.filter(m => m.date === d)));
+        return { id: item.id, name: item.name, active: item.active, startDate: item.startDate, daysTaken: taken.length, days: expected.length, missed: expected.filter(d => !taken.includes(d)) };
       });
       return jsonResult({ startDate: start, endDate: end, items });
     }
