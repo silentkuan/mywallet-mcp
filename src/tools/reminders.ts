@@ -1,391 +1,136 @@
+// Chat reminders (replace the old Telegram reminder rules). Stored in reminderRules, encrypted like the rest
+// (only id visible). get_chat_reminders gives the lines Claude puts at the end of its replies.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { collectionPath, fetchCollection, upsertDoc, upsertDocPlain, deleteDocById } from '../firestore.js';
-import { ReminderRule, ReminderLog, TaskTemplate, TaskCompletion } from '../types.js';
+import { collectionPath, fetchCollection, upsertDoc, deleteDocById } from '../firestore.js';
+import { sgToday } from '../investPlan.js';
+import { listPeriods } from './her.js';
+import {
+  DateReminder, DEFAULT_LEAD_DAYS, chatReminders, reminderStatus, acknowledge, normaliseLeadDays,
+} from '../chatReminders.js';
 
-const RULES_COLLECTION = 'reminderRules';
-const LOGS_COLLECTION = 'reminderLogs';
+const COLLECTION = 'reminderRules';
+const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
+const CATEGORY = z.enum(['anniversary', 'festival', 'holiday', 'birthday', 'custom']);
+const LEAD_DAYS = z.array(z.number().int().min(0).max(366)).min(1).max(10);
 
-function generateId(prefix: string): string {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+const json = (data: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] });
+const newId = () => `rem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+export async function listDateReminders(): Promise<DateReminder[]> {
+  const docs = await fetchCollection(collectionPath(COLLECTION));
+  return docs.filter(d => !d['_decryptionFailed'] && d['kind'] === 'date') as unknown as DateReminder[];
 }
 
-function nowISO(): string {
-  return new Date().toISOString();
-}
+const save = (r: DateReminder) =>
+  upsertDoc(collectionPath(COLLECTION), r.id, { ...r, updatedAt: new Date().toISOString() } as unknown as Record<string, unknown>);
 
-function todayStr(): string {
-  const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
-
-function currentHHmm(): string {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+export async function getChatReminders(today = sgToday()) {
+  const [reminders, periods] = await Promise.all([listDateReminders(), listPeriods()]);
+  return chatReminders(reminders, periods, today);
 }
 
 export function registerReminderTools(server: McpServer): void {
 
   server.tool(
-    'create_reminder_rule',
-    '创建提醒规则。可关联任务模板、分类或自定义消息。支持定时、重复提醒。',
+    'get_chat_reminders',
+    '聊天提醒：按今天（新加坡日期）算好要附在回复结尾的几行字（节日/周年/公假倒数、她的月经准备期或经期）。每次回复用户前都调用一次，把 text 原样放在回复最后；text 是空的就什么都不加。用户说「知道了」时用 acknowledge_reminder。',
+    { date: DATE.optional().describe('默认今天（新加坡）；测试用') },
+    async ({ date }) => json(await getChatReminders(date ?? sgToday())),
+  );
+
+  server.tool(
+    'list_reminders',
+    '列出所有日期提醒和它们现在的状态（waiting 还没到提醒点 / on 正在提醒 / acknowledged 已知道 / ended 已过期 / off 已关闭）、下一个日期和还有几天。',
+    { includeEnded: z.boolean().optional().describe('也列出已过期的一次性提醒，默认 false') },
+    async ({ includeEnded }) => {
+      const today = sgToday();
+      const items = (await listDateReminders())
+        .map(r => ({ ...reminderStatus(r, today), category: r.category, date: r.date, yearly: r.yearly, leadDays: r.leadDays, isActive: r.isActive, note: r.note }))
+        .filter(s => includeEnded || s.state !== 'ended')
+        .sort((a, b) => (a.occurrence ?? '9999').localeCompare(b.occurrence ?? '9999'));
+      return json({ today, count: items.length, reminders: items });
+    },
+  );
+
+  server.tool(
+    'add_reminder',
+    '新增日期提醒（周年、节日、生日、公假、自定义）。到了提醒点（默认前 60、30、7、1 天和当天）就会出现在聊天结尾，直到用户说知道了。每年重复的（周年、节日、生日）设 yearly=true，date 填第一次的日期（周年填在一起那天，例如 2022-12-22）。',
     {
-      title: z.string().min(1).describe('提醒标题'),
-      templateId: z.string().optional().describe('关联的任务模板 ID'),
-      categoryId: z.string().optional().describe('关联的任务分类 ID'),
-      channel: z.enum(['telegram', 'push', 'system']).describe('提醒渠道'),
-      messageTemplate: z.string().optional().describe('消息模板，可用 {title} {time} 等变量'),
-      scheduleConfig: z.record(z.any()).describe('调度配置 JSON，如 {"time":"09:00","daysOfWeek":[1,2,3,4,5]}'),
-      suspendStartDate: z.string().optional().describe('暂停开始日期 YYYY-MM-DD'),
-      suspendEndDate: z.string().optional().describe('暂停结束日期 YYYY-MM-DD'),
+      title: z.string().trim().min(1).max(60).describe('例如「情人节」「在一起纪念日」'),
+      date: DATE.describe('日期 YYYY-MM-DD；每年重复的填最初那一年'),
+      yearly: z.boolean().optional().describe('每年重复，默认 false'),
+      category: CATEGORY.optional().describe('anniversary 周年 / festival 节日 / holiday 公假 / birthday 生日 / custom（默认）'),
+      leadDays: LEAD_DAYS.optional().describe(`提前几天提醒，默认 ${JSON.stringify(DEFAULT_LEAD_DAYS)}；0 = 当天`),
+      emoji: z.string().trim().max(8).optional(),
+      note: z.string().trim().max(300).optional(),
     },
     async (input) => {
-      const id = generateId('rr');
-      const rule: ReminderRule = {
-        id,
-        title: input.title,
-        templateId: input.templateId,
-        categoryId: input.categoryId,
-        channel: input.channel,
-        messageTemplate: input.messageTemplate,
-        scheduleConfig: input.scheduleConfig,
-        isActive: true,
-        suspendStartDate: input.suspendStartDate,
-        suspendEndDate: input.suspendEndDate,
+      const now = new Date().toISOString();
+      const r: DateReminder = {
+        id: newId(), kind: 'date', title: input.title, date: input.date, yearly: input.yearly ?? false,
+        category: input.category ?? 'custom', leadDays: normaliseLeadDays(input.leadDays ?? DEFAULT_LEAD_DAYS),
+        emoji: input.emoji, note: input.note, isActive: true, createdAt: now,
       };
-      await upsertDocPlain(collectionPath(RULES_COLLECTION), id, rule as unknown as Record<string, unknown>);
-      return {
-        content: [{ type: 'text', text: JSON.stringify({ success: true, id, rule }, null, 2) }],
-      };
-    }
-  );
-
-  server.tool(
-    'get_reminder_rules',
-    '获取所有提醒规则列表。可按活跃状态筛选。',
-    {
-      isActive: z.boolean().optional().describe('按活跃状态筛选'),
+      await save(r);
+      return json({ success: true, reminder: r, status: reminderStatus(r, sgToday()) });
     },
-    async ({ isActive }) => {
-      const path = collectionPath(RULES_COLLECTION);
-      let items = (await fetchCollection(path)) as unknown as ReminderRule[];
-      if (isActive !== undefined) {
-        items = items.filter(r => r.isActive === isActive);
-      }
-
-      // Enrich rules with categoryId with task stats for the current week
-      const templatesPath = collectionPath('taskTemplates');
-      const completionsPath = collectionPath('taskCompletions');
-      const allTemplates = (await fetchCollection(templatesPath)) as unknown as TaskTemplate[];
-      const allCompletions = (await fetchCollection(completionsPath)) as unknown as TaskCompletion[];
-
-      // Compute current week range (Monday to Sunday in Singapore time)
-      const now = new Date();
-      const dayOfWeek = now.getDay(); // 0=Sun
-      const monday = new Date(now);
-      monday.setDate(now.getDate() - ((dayOfWeek + 6) % 7));
-      const sunday = new Date(monday);
-      sunday.setDate(monday.getDate() + 6);
-      const fmt = (d: Date) => {
-        const yyyy = d.getFullYear();
-        const mm = String(d.getMonth() + 1).padStart(2, '0');
-        const dd = String(d.getDate()).padStart(2, '0');
-        return `${yyyy}-${mm}-${dd}`;
-      };
-      const weekStart = fmt(monday);
-      const weekEnd = fmt(sunday);
-
-      const enriched = items.map(rule => {
-        if (!rule.categoryId) return rule;
-
-        // Find all templates in this category
-        const catTemplates = allTemplates.filter(t => t.categoryId === rule.categoryId && t.isActive !== false);
-
-        // Find weekly completions for these templates
-        const weekCompletions = allCompletions.filter(c =>
-          catTemplates.some(t => t.id === c.templateId) &&
-          c.completedDate >= weekStart &&
-          c.completedDate <= weekEnd
-        );
-
-        // Count completed per template per day
-        const completedCount = weekCompletions.length;
-
-        // Compute expected tasks this week: for each template, determine expected count
-        // For daily tasks: 7 days; for weekly tasks: depends on days_of_week; etc.
-        let expectedCount = 0;
-        const weekDays: string[] = [];
-        const d = new Date(monday);
-        while (fmt(d) <= weekEnd) {
-          weekDays.push(fmt(d));
-          d.setDate(d.getDate() + 1);
-        }
-
-        for (const tmpl of catTemplates) {
-          const cfg = tmpl.recurrenceConfig || {};
-          switch (tmpl.recurrenceType) {
-            case 'daily':
-              expectedCount += 7;
-              break;
-            case 'weekly': {
-              const daysOfWeek = cfg.days_of_week || [];
-              if (daysOfWeek.length === 0) {
-                expectedCount += 1;
-              } else {
-                expectedCount += daysOfWeek.length;
-              }
-              break;
-            }
-            case 'custom_days': {
-              const daysOfWeek = cfg.days_of_week || [];
-              expectedCount += daysOfWeek.length;
-              break;
-            }
-            case 'biweekly': {
-              // Check if this is an "on" week via base_week
-              const baseWeek = cfg.base_week;
-              if (baseWeek) {
-                const base = new Date(baseWeek + 'T12:00:00');
-                const diffWeeks = Math.floor((monday.getTime() - base.getTime()) / (7 * 86400000));
-                if (diffWeeks % 2 === 0) {
-                  const daysOfWeek = cfg.days_of_week || [];
-                  expectedCount += daysOfWeek.length > 0 ? daysOfWeek.length : 1;
-                }
-              } else {
-                expectedCount += 1;
-              }
-              break;
-            }
-            case 'monthly':
-              expectedCount += 1;
-              break;
-            default:
-              expectedCount += 1;
-          }
-        }
-
-        // Get today's suggested tasks
-        const today = fmt(new Date());
-        const todaySuggested = catTemplates
-          .filter(tmpl => {
-            const cfg = tmpl.recurrenceConfig || {};
-            const todayDay = new Date().getDay();
-            switch (tmpl.recurrenceType) {
-              case 'daily': return true;
-              case 'weekly':
-              case 'custom_days': {
-                const daysOfWeek = cfg.days_of_week || [];
-                return daysOfWeek.includes(todayDay === 0 ? 7 : todayDay);
-              }
-              default: return false;
-            }
-          })
-          .map(t => t.title);
-
-        // Get uncompleted tasks (pending instances for this category)
-        const uncompletedList = catTemplates
-          .map(tmpl => {
-            const lastComp = allCompletions
-              .filter(c => c.templateId === tmpl.id)
-              .sort((a, b) => b.completedDate.localeCompare(a.completedDate))[0];
-            return {
-              templateId: tmpl.id,
-              title: tmpl.title,
-              lastCompletedDate: lastComp?.completedDate || null,
-            };
-          });
-
-        return {
-          ...rule,
-          categoryStats: {
-            total: expectedCount,
-            completed: completedCount,
-            pending: Math.max(0, expectedCount - completedCount),
-            completionRate: expectedCount > 0 ? Math.round((completedCount / expectedCount) * 100) : 0,
-            todaySuggested,
-            templates: uncompletedList,
-          },
-        };
-      });
-
-      return {
-        content: [{ type: 'text', text: JSON.stringify(enriched, null, 2) }],
-      };
-    }
   );
 
   server.tool(
-    'toggle_reminder',
-    '开启或关闭一个提醒规则。设置 isActive 来控制是否触发。',
+    'update_reminder',
+    '修改日期提醒（标题、日期、提醒点、开关等），只改传入的字段。',
     {
-      id: z.string().describe('提醒规则 ID'),
-      isActive: z.boolean().describe('true=开启，false=关闭'),
+      id: z.string().min(1),
+      title: z.string().trim().min(1).max(60).optional(),
+      date: DATE.optional(),
+      yearly: z.boolean().optional(),
+      category: CATEGORY.optional(),
+      leadDays: LEAD_DAYS.optional(),
+      emoji: z.string().trim().max(8).optional(),
+      note: z.string().trim().max(300).optional(),
+      isActive: z.boolean().optional().describe('false = 暂停这个提醒'),
     },
-    async ({ id, isActive }) => {
-      const path = collectionPath(RULES_COLLECTION);
-      const all = (await fetchCollection(path)) as unknown as ReminderRule[];
-      const existing = all.find(r => r.id === id);
-      if (!existing) {
-        return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: `Rule ${id} not found` }) }] };
-      }
-      existing.isActive = isActive;
-      await upsertDocPlain(path, id, existing as unknown as Record<string, unknown>);
-      return {
-        content: [{ type: 'text', text: JSON.stringify({ success: true, id, isActive }, null, 2) }],
-      };
-    }
-  );
-
-  server.tool(
-    'get_pending_reminders',
-    '获取当前待发送的提醒列表。根据当前时间和规则配置判断哪些提醒应该触发但尚未发送。',
-    {},
-    async () => {
-      const rulesPath = collectionPath(RULES_COLLECTION);
-      const logsPath = collectionPath(LOGS_COLLECTION);
-
-      const rules = (await fetchCollection(rulesPath)) as unknown as ReminderRule[];
-      const allLogs = (await fetchCollection(logsPath)) as unknown as ReminderLog[];
-
-      const today = todayStr();
-      const nowTime = currentHHmm();
-
-      // Only active rules that are not suspended
-      const activeRules = rules.filter(r => {
-        if (!r.isActive) return false;
-        if (r.suspendStartDate && r.suspendStartDate <= today && r.suspendEndDate && r.suspendEndDate >= today) {
-          return false; // currently suspended
-        }
-        return true;
-      });
-
-      const pending: {
-        ruleId: string;
-        title: string;
-        channel: string;
-        messageTemplate?: string;
-        scheduledTime: string;
-      }[] = [];
-
-      for (const rule of activeRules) {
-        const type = rule.scheduleConfig['type'];
-
-        if (type === 'fixed') {
-          const scheduledTime = rule.scheduleConfig['time'];
-          if (!scheduledTime) continue;
-
-          // Check if already sent today
-          const alreadySent = allLogs.some(
-            l => l.ruleId === rule.id && l.scheduledTime.startsWith(today) && l.status !== 'skipped'
-          );
-          if (alreadySent) continue;
-
-          // Check if it's time to send (scheduled time <= current time)
-          if (scheduledTime <= nowTime) {
-            pending.push({
-              ruleId: rule.id,
-              title: rule.title,
-              channel: rule.channel,
-              messageTemplate: rule.messageTemplate,
-              scheduledTime: `${today} ${scheduledTime}`,
-            });
-          }
-        } else if (type === 'interval') {
-          const startTime = rule.scheduleConfig['start_time'];
-          const endTime = rule.scheduleConfig['end_time'];
-          const intervalMin = rule.scheduleConfig['interval_minutes'] || 60;
-          const workdaysOnly = rule.scheduleConfig['workdays_only'];
-          
-          if (!startTime || !endTime) continue;
-
-          // Check workday rule
-          const dayOfWeek = new Date().getDay(); // 0=Sun
-          if (workdaysOnly && (dayOfWeek === 0 || dayOfWeek === 6)) continue;
-
-          // Check if current time is within the window
-          if (nowTime < startTime || nowTime > endTime) continue;
-
-          // Calculate how many intervals have passed since start_time
-          const startMins = parseInt(startTime.split(':')[0]) * 60 + parseInt(startTime.split(':')[1]);
-          const nowMins = parseInt(nowTime.split(':')[0]) * 60 + parseInt(nowTime.split(':')[1]);
-          const elapsedMins = nowMins - startMins;
-          const intervalsPassed = Math.floor(elapsedMins / intervalMin);
-
-          if (intervalsPassed >= 0) {
-            const scheduledMin = startMins + (intervalsPassed * intervalMin);
-            const hh = String(Math.floor(scheduledMin / 60)).padStart(2, '0');
-            const mm = String(scheduledMin % 60).padStart(2, '0');
-            const intervalTime = `${hh}:${mm}`;
-
-            // Check if already sent for this interval
-            const alreadySent = allLogs.some(
-              l => l.ruleId === rule.id && l.scheduledTime.includes(` ${intervalTime}`) && l.status !== 'skipped'
-            );
-            if (alreadySent) continue;
-
-            pending.push({
-              ruleId: rule.id,
-              title: rule.title,
-              channel: rule.channel,
-              messageTemplate: rule.messageTemplate || `⏰ ${rule.title}`,
-              scheduledTime: `${today} ${intervalTime}`,
-            });
-          }
-        }
-      }
-
-      return {
-        content: [{ type: 'text', text: JSON.stringify(pending, null, 2) }],
-      };
-    }
+    async ({ id, ...patch }) => {
+      const r = (await listDateReminders()).find(x => x.id === id);
+      if (!r) return json({ success: false, error: `找不到提醒 ${id}` });
+      const next: DateReminder = { ...r, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) };
+      if (patch.leadDays) next.leadDays = normaliseLeadDays(patch.leadDays);
+      await save(next);
+      return json({ success: true, reminder: next, status: reminderStatus(next, sgToday()) });
+    },
   );
 
   server.tool(
     'acknowledge_reminder',
-    '确认提醒已送达。创建或更新一条提醒日志记录，标记为已发送。',
+    '用户说「知道了」：把正在提醒的日期提醒标记为已知道（不传 id = 全部正在提醒的）。下一个提醒点到了会再出现；用户说这次都不用再提时设 wholeDate=true（每年的明年照常提醒）。月经那一行不用标记，记录她来了就会消失。',
     {
-      ruleId: z.string().describe('提醒规则 ID'),
-      instanceId: z.string().optional().describe('关联的任务实例 ID'),
-      channel: z.string().optional().describe('实际发送渠道'),
-      status: z.enum(['sent', 'delivered', 'failed']).optional().default('sent').describe('发送状态'),
-      errorMessage: z.string().optional().describe('失败时的错误信息'),
+      id: z.string().optional().describe('只标记这一个；不传就全部'),
+      wholeDate: z.boolean().optional().describe('这一次的日期之前都不再提醒'),
     },
-    async ({ ruleId, instanceId, channel, status, errorMessage }) => {
-      const id = generateId('rl');
-      const now = nowISO();
-      const scheduleTime = `${todayStr()} ${currentHHmm()}`;
-      const log: ReminderLog = {
-        id,
-        ruleId,
-        instanceId,
-        scheduledTime: scheduleTime,
-        sentAt: now,
-        channel: channel || 'telegram',
-        status: status as ReminderLog['status'],
-        errorMessage,
-        deliveredAt: status === 'delivered' ? now : undefined,
-      };
-      await upsertDocPlain(collectionPath(LOGS_COLLECTION), id, log as unknown as Record<string, unknown>);
-      return {
-        content: [{ type: 'text', text: JSON.stringify({ success: true, log }, null, 2) }],
-      };
-    });
+    async ({ id, wholeDate }) => {
+      const today = sgToday();
+      const all = await listDateReminders();
+      const targets = id ? all.filter(r => r.id === id) : all;
+      if (id && targets.length === 0) return json({ success: false, error: `找不到提醒 ${id}` });
+      const acknowledged: string[] = [];
+      for (const r of targets) {
+        const next = acknowledge(r, today, wholeDate ?? false);
+        if (next) { await save(next); acknowledged.push(r.title); }
+      }
+      return json({ success: true, acknowledged, remaining: (await getChatReminders(today)).text });
+    },
+  );
 
-  // ── Delete Reminder Rule ──
   server.tool(
-    'delete_reminder_rule',
-    '删除一条提醒规则。删除后不会影响已有提醒日志。',
-    {
-      id: z.string().describe('提醒规则 ID'),
-    },
+    'delete_reminder',
+    '删除一个日期提醒。',
+    { id: z.string().min(1) },
     async ({ id }) => {
-      await deleteDocById(collectionPath(RULES_COLLECTION), id);
-      return {
-        content: [{ type: 'text', text: JSON.stringify({ success: true, deleted: id }) }],
-      };
-    }
+      const r = (await listDateReminders()).find(x => x.id === id);
+      if (!r) return json({ success: false, error: `找不到提醒 ${id}` });
+      await deleteDocById(collectionPath(COLLECTION), id);
+      return json({ success: true, deleted: { id, title: r.title } });
+    },
   );
 }

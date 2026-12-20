@@ -29,7 +29,6 @@ import { registerCoachModeTools, seedCoachModes } from './tools/coachModes.js';
 import { registerInvestmentPlanTools } from './tools/investmentPlan.js';
 import { startInvestmentScheduler } from './pullbackChecker.js';
 import { registerHerTools } from './tools/her.js';
-import { startHerScheduler } from './herReminder.js';
 import { registerOpenclawFileRoutes } from './openclawFilesRoutes.js';
 import { createDbApi } from './dbApi.js';
 
@@ -124,5 +123,4 @@ app.listen(config.PORT, () => {
   console.log(`   User ID      : ${config.TARGET_USER_ID}`);
   seedCoachModes().catch(err => console.error('Failed to seed coach modes:', err));
   startInvestmentScheduler();
-  startHerScheduler();
 });

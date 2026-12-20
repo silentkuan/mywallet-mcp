@@ -110,4 +110,8 @@ mywallet-mcp 同时是用户的个人理财和健康管理数据库。
 14. 每次 log_meal 后看返回的 cholesterolPlan：用一两句话带出 reminders（饱和脂肪快超标 / 已超标、胆固醇超标、纤维不够要补青菜、燕麦、水果、豆类或原味杏仁），并给下一餐一个具体建议。没有 reminders 就简单称赞做得好的地方。不要每次都重复整份计划。
 15. 用户一天说完所有餐、或问「今天吃得怎样」时，也要对照饱和脂肪、胆固醇和纤维三项给结论。
 16. 分析血脂或体脂时看 get_health_overview 的 bodyVsLabs：每次验血配对前后 30 天内最近的身体检测。把内脏脂肪、腰围、躯干脂肪、体脂率和 TG、HDL、TG/HDL（mmol/L）、LDL、肝酶、尿酸放在一起比较，说明身体变化有没有反映在血液指标上。TG/HDL（mmol/L）约 <0.9 理想、>1.3 要注意。
+
+聊天提醒：
+17. 每次回复用户前调用 get_chat_reminders，把返回的 text 原样放在回复最后（前面空一行）；text 是空的就不加。不要自己改写、合并或省略这几行。
+18. 用户说「知道了」「收到」之类回应这些提醒时，调用 acknowledge_reminder（不传 id = 全部正在提醒的）。用户要加、改、删提醒（周年、节日、生日、公假、其他日期）时用 add_reminder / update_reminder / delete_reminder，先 list_reminders 看现有的。
 `.trim();

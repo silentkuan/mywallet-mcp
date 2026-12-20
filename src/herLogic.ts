@@ -100,23 +100,8 @@ export function forecastPeriod(records: PeriodRecord[], today: string): PeriodFo
   };
 }
 
-// Daily reminder from PREP_DAYS before the predicted start until she starts (or a week late)
-export function shouldRemindPeriod(f: PeriodForecast): boolean {
-  return f.daysUntilNext !== null && f.phase !== 'period'
-    && f.daysUntilNext <= PREP_DAYS && f.daysUntilNext >= -LATE_REMIND_DAYS;
-}
-
 export const PREP_TIPS_ZH = ['少喝冰的、少吃生冷', '晚上泡脚 15–20 分钟', '准备暖宝宝和卫生用品', '红糖姜茶或温水', '早点睡，多休息', '心情可能比较敏感，多体贴一点'];
 export const PERIOD_TIPS_ZH = ['肚子痛时用暖宝宝热敷', '多喝温水，避免冰饮和咖啡', '别安排太累的活动', '准备她喜欢的小零食'];
-
-// Telegram text for the evening reminder
-export function periodMessage(f: PeriodForecast): string {
-  const d = f.daysUntilNext ?? 0;
-  const head = d > 0 ? `🌸 她的月经预计 ${d} 天后来（${f.nextStart}）`
-    : d === 0 ? `🌸 她的月经预计今天来（${f.nextStart}）`
-      : `🌸 她的月经比预计晚了 ${-d} 天（预计 ${f.nextStart}），来了记得记录哦`;
-  return [head, '', '可以提前准备：', ...PREP_TIPS_ZH.map(t => `• ${t}`)].join('\n');
-}
 
 // ── Noodles and no-brush nights ─────────────────────────────────────────────
 

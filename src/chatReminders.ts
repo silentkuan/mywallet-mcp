@@ -1,0 +1,142 @@
+// Chat reminders: lines Claude adds at the end of its replies (no Telegram).
+// Date reminders (anniversary, festivals, public holidays, ...) have reminder points N days before the date.
+// When a point is reached the reminder is "on" until kjy says 知道了; the next point brings it back; after the
+// date it ends (yearly ones wait for next year). The web app keeps a copy of this logic in src/utils/chatReminders.ts.
+import { daysBetween, forecastPeriod, type PeriodRecord } from './herLogic.js';
+
+export type ReminderCategory = 'anniversary' | 'festival' | 'holiday' | 'birthday' | 'custom';
+
+export interface DateReminder {
+  id: string;
+  kind: 'date';
+  title: string;
+  emoji?: string;
+  category: ReminderCategory;
+  /** YYYY-MM-DD. For yearly reminders the first date (e.g. 2022-12-22 for the anniversary) — month/day repeat. */
+  date: string;
+  yearly: boolean;
+  /** Days before the date to remind, e.g. [60, 30, 7, 1, 0] */
+  leadDays: number[];
+  note?: string;
+  isActive: boolean;
+  /** Last reminder point kjy acknowledged ("知道了") */
+  ack?: { occurrence: string; lead: number; at: string };
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export const DEFAULT_LEAD_DAYS = [60, 30, 7, 1, 0];
+/** Period line from this many days before the predicted start */
+export const PERIOD_REMIND_DAYS = 7;
+
+export type ReminderState = 'waiting' | 'on' | 'acknowledged' | 'ended' | 'off';
+
+export interface ReminderStatus {
+  id: string;
+  title: string;
+  occurrence: string | null;  // the date being counted down to
+  daysLeft: number | null;
+  point: number | null;       // current reminder point (lead days) or null before the first one
+  state: ReminderState;
+  years: number | null;       // anniversaries: which year this is
+  line: string | null;        // text for the chat when state is 'on'
+}
+
+const LABEL: Record<ReminderCategory, string> = {
+  anniversary: '周年提醒', festival: '节日提醒', holiday: '公假提醒', birthday: '生日提醒', custom: '提醒',
+};
+const EMOJI: Record<ReminderCategory, string> = {
+  anniversary: '💝', festival: '🎉', holiday: '🏖️', birthday: '🎂', custom: '🔔',
+};
+
+const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+const validDate = (d: string) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+
+/** Next date (today or later) this reminder counts down to; null when a one-off date has passed. */
+export function nextOccurrence(r: Pick<DateReminder, 'date' | 'yearly'>, today: string): string | null {
+  if (!r.yearly) return r.date >= today ? r.date : null;
+  const inYear = (y: number) => {
+    const d = `${y}-${r.date.slice(5)}`;
+    return validDate(d) ? d : `${y}-02-28`; // 29 Feb in a normal year
+  };
+  // Never before the first date (e.g. a reminder that starts next year)
+  if (r.date >= today) return r.date;
+  const year = Number(today.slice(0, 4));
+  const thisYear = inYear(year);
+  return thisYear >= today ? thisYear : inYear(year + 1);
+}
+
+function countdown(days: number): string {
+  if (days === 0) return '就是今天！';
+  if (days === 1) return '明天就到';
+  return `还有 ${days} 天`;
+}
+
+export function reminderStatus(r: DateReminder, today: string): ReminderStatus {
+  const base = { id: r.id, title: r.title };
+  const occurrence = nextOccurrence(r, today);
+  if (!occurrence) return { ...base, occurrence: null, daysLeft: null, point: null, state: 'ended', years: null, line: null };
+  const daysLeft = daysBetween(today, occurrence);
+  const reached = r.leadDays.filter(l => l >= daysLeft);
+  const point = reached.length ? Math.min(...reached) : null;
+  const years = r.yearly && r.category === 'anniversary' ? Number(occurrence.slice(0, 4)) - Number(r.date.slice(0, 4)) : null;
+  const acked = !!r.ack && r.ack.occurrence === occurrence && point !== null && r.ack.lead <= point;
+  const state: ReminderState = !r.isActive ? 'off' : point === null ? 'waiting' : acked ? 'acknowledged' : 'on';
+  const title = years && years > 0 ? `${r.title}（${years} 周年）` : r.title;
+  const line = state === 'on'
+    ? `${r.emoji || EMOJI[r.category]} ${LABEL[r.category]}：${title} ${md(occurrence)}，${countdown(daysLeft)}`
+    : null;
+  return { ...base, occurrence, daysLeft, point, state, years, line };
+}
+
+/**
+ * Marks the current reminder point as known; with wholeDate, every remaining point up to this date too
+ * (yearly reminders come back next year). Returns null when there is nothing on to acknowledge.
+ */
+export function acknowledge(r: DateReminder, today: string, wholeDate = false): DateReminder | null {
+  const s = reminderStatus(r, today);
+  if (s.state !== 'on' || s.occurrence === null || s.point === null) return null;
+  return { ...r, ack: { occurrence: s.occurrence, lead: wholeDate ? 0 : s.point, at: new Date().toISOString() } };
+}
+
+/**
+ * One line about her period: from PERIOD_REMIND_DAYS before the predicted start, every day, until a new start is
+ * recorded (also while she is late). After it is recorded the forecast moves to the next cycle by itself.
+ */
+export function periodLine(records: PeriodRecord[], today: string): string | null {
+  const f = forecastPeriod(records, today);
+  if (f.phase === 'period' || !f.nextStart || f.daysUntilNext === null) return null;
+  const d = f.daysUntilNext;
+  if (d > PERIOD_REMIND_DAYS) return null;
+  const when = md(f.nextStart);
+  if (d > 0) return `🩸 提醒：她预计 ${when} 来，还有 ${d} 天`;
+  if (d === 0) return `🩸 提醒：她预计今天（${when}）来，来了记得记录`;
+  return `🩸 提醒：她比预计（${when}）晚了 ${-d} 天，来了记得记录`;
+}
+
+export interface ChatReminders {
+  date: string;
+  /** Lines to put at the end of the reply, in this order; empty when there is nothing */
+  lines: string[];
+  text: string;
+  /** Date reminders currently on (ids for acknowledge_reminder) */
+  on: { id: string; title: string; occurrence: string; daysLeft: number; point: number }[];
+}
+
+export function chatReminders(reminders: DateReminder[], periods: PeriodRecord[], today: string): ChatReminders {
+  const on = reminders
+    .map(r => reminderStatus(r, today))
+    .filter(s => s.state === 'on')
+    .sort((a, b) => (a.daysLeft! - b.daysLeft!) || a.title.localeCompare(b.title));
+  const lines = [periodLine(periods, today), ...on.map(s => s.line)].filter((l): l is string => !!l);
+  return {
+    date: today,
+    lines,
+    text: lines.join('\n'),
+    on: on.map(s => ({ id: s.id, title: s.title, occurrence: s.occurrence!, daysLeft: s.daysLeft!, point: s.point! })),
+  };
+}
+
+export const normaliseLeadDays = (days: number[]): number[] =>
+  [...new Set(days.map(d => Math.floor(d)).filter(d => d >= 0 && d <= 366))].sort((a, b) => b - a);
+

@@ -175,33 +175,6 @@ export interface TaskCompletion {
   note?: string;
 }
 
-// 提醒规则
-export interface ReminderRule {
-  id: string;
-  title: string;
-  templateId?: string;
-  categoryId?: string;
-  channel: 'telegram' | 'push' | 'system';
-  messageTemplate?: string;
-  scheduleConfig: Record<string, any>;
-  isActive: boolean;
-  suspendStartDate?: string;
-  suspendEndDate?: string;
-}
-
-// 提醒日志
-export interface ReminderLog {
-  id: string;
-  ruleId: string;
-  instanceId?: string;
-  scheduledTime: string;
-  sentAt?: string;
-  channel: string;
-  status: 'pending' | 'sent' | 'delivered' | 'failed' | 'skipped';
-  errorMessage?: string;
-  deliveredAt?: string;
-}
-
 // 每日营养
 export interface DailyNutrition {
   date: string;
