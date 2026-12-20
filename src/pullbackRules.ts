@@ -148,3 +148,21 @@ export function monthlyMessage(plan: InvestmentPlan, events: InvestEvent[], stat
   if (s.releaseAmount > 0 && s.releaseSymbol) lines.push(`另外释放回调资金 ${money(plan, s.releaseAmount)} 买 ${s.releaseSymbol}`);
   return lines.join('\n');
 }
+
+// ── Chat reminder lines (replace the Telegram messages) ─────────────────────
+
+/** From the 1st until this month's buy (or skip) is recorded */
+export function monthlyChatLine(plan: InvestmentPlan, events: InvestEvent[], state: InvestmentState, month: string): string | null {
+  const s = monthSummary(plan, events, state.release, month);
+  if (s.status !== 'pending' || month < plan.startMonth) return null;
+  const release = s.releaseAmount > 0 && s.releaseSymbol && !s.releaseDone ? `，另外用回调资金 ${money(plan, s.releaseAmount)} 买 ${s.releaseSymbol}` : '';
+  return `📈 每月投资：${Number(month.slice(5))} 月还没买 ${s.symbol ?? '-'} ${money(plan, s.buyAmount)}${release}`;
+}
+
+/** One line per open pullback / release alert */
+export function alertChatLine(plan: InvestmentPlan, a: InvestAlert): string {
+  if (a.kind === 'release') return `💰 回调资金释放：这个月多拿 ${money(plan, a.suggestedAmount)} 买 ${a.symbol}`;
+  const tier = ['一', '二', '三'][(a.tier ?? 1) - 1];
+  const advice = a.suggestedAmount > 0 ? `建议用回调资金 ${money(plan, a.suggestedAmount)} 买` : '回调资金是 0，这次不用买';
+  return `🔔 回调：${a.symbol} 比 52 周最高便宜 ${a.drawdownPct}%（第${tier}档，${Number(a.date.slice(5, 7))}/${Number(a.date.slice(8, 10))}），${advice}`;
+}

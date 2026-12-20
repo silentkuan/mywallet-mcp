@@ -197,6 +197,135 @@ export function skipExpenseDays(c: ExpenseCheck, days: string[], today: string):
 
 export interface ExpenseCheckInput { check: ExpenseCheck; loggedDates: Set<string> }
 
+// ── Recurring tasks (bills, transfers, chores) ──────────────────────────────
+
+export type TaskRepeat =
+  | { every: 'month'; day: number }          // day 1–31; short months use their last day
+  | { every: 'week'; weekdays: number[] }    // 0 = Sunday … 6 = Saturday
+  | { every: 'days'; n: number };            // counted from the last time it was handled
+export type TaskOutcome = 'done' | 'skipped' | 'acknowledged';
+export interface TaskRecord { due: string; outcome: TaskOutcome; date: string; at: string }
+
+/** On from leadDays before each due date until kjy says done / not doing it / 知道了; overdue ones keep showing. */
+export interface RecurringTask {
+  id: string;
+  kind: 'task';
+  title: string;
+  emoji?: string;
+  repeat: TaskRepeat;
+  leadDays: number;
+  /** No due dates before this */
+  startDate: string;
+  note?: string;
+  isActive: boolean;
+  /** Newest last; one record per due date */
+  history: TaskRecord[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type TaskState = 'on' | 'waiting' | 'off';
+export interface TaskStatus {
+  id: string;
+  title: string;
+  state: TaskState;
+  /** Due date being reminded (state on) */
+  due: string | null;
+  daysLeft: number | null;   // negative = late
+  /** Next due date when not on */
+  next: string | null;
+  last: TaskRecord | null;
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const shiftMonth = (ym: string, n: number) => {
+  const [y, m] = ym.split('-').map(Number);
+  const t = y * 12 + (m - 1) + n;
+  return `${Math.floor(t / 12)}-${pad2((t % 12) + 1)}`;
+};
+const monthlyDue = (ym: string, day: number) => {
+  const [y, m] = ym.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${ym}-${pad2(Math.min(day, last))}`;
+};
+const handled = (t: RecurringTask, due: string) => t.history.some(h => h.due === due);
+const lastRecord = (t: RecurringTask): TaskRecord | null =>
+  t.history.length ? [...t.history].sort((a, b) => a.date.localeCompare(b.date) || a.at.localeCompare(b.at))[t.history.length - 1] : null;
+
+/** Latest due date on or before today + leadDays (and not before startDate); null when there is none yet. */
+export function currentDue(t: RecurringTask, today: string): string | null {
+  const horizon = addDays(today, t.leadDays);
+  let d: string | null = null;
+  const r = t.repeat;
+  if (r.every === 'month') {
+    d = monthlyDue(horizon.slice(0, 7), r.day);
+    if (d > horizon) d = monthlyDue(shiftMonth(horizon.slice(0, 7), -1), r.day);
+  } else if (r.every === 'week') {
+    for (let i = 0; i < 7 && !d; i++) if (r.weekdays.includes(weekday(addDays(horizon, -i)))) d = addDays(horizon, -i);
+  } else {
+    const last = lastRecord(t);
+    d = last ? addDays(last.date, r.n) : t.startDate;
+    if (d > horizon) d = null;
+  }
+  return d && d >= t.startDate ? d : null;
+}
+
+/** First due date from today on that is not handled yet (for "next: 1/1"). */
+export function upcomingDue(t: RecurringTask, today: string): string {
+  const r = t.repeat;
+  const from = today > t.startDate ? today : t.startDate;
+  if (r.every === 'month') {
+    let ym = from.slice(0, 7);
+    for (let i = 0; i < 36; i++, ym = shiftMonth(ym, 1)) {
+      const d = monthlyDue(ym, r.day);
+      if (d >= from && !handled(t, d)) return d;
+    }
+  } else if (r.every === 'week') {
+    for (let i = 0; i < 21; i++) {
+      const d = addDays(from, i);
+      if (r.weekdays.includes(weekday(d)) && !handled(t, d)) return d;
+    }
+  } else {
+    const last = lastRecord(t);
+    return last ? addDays(last.date, r.n) : t.startDate;
+  }
+  return from;
+}
+
+export function taskStatus(t: RecurringTask, today: string): TaskStatus {
+  const base = { id: t.id, title: t.title, last: lastRecord(t) };
+  const due = t.isActive ? currentDue(t, today) : null;
+  if (due && !handled(t, due)) return { ...base, state: 'on', due, daysLeft: daysBetween(today, due), next: null };
+  return { ...base, state: t.isActive ? 'waiting' : 'off', due: null, daysLeft: null, next: upcomingDue(t, today) };
+}
+
+/** Records the outcome for the due date being reminded; null when the task is not on. */
+export function completeTask(t: RecurringTask, today: string, outcome: TaskOutcome): RecurringTask | null {
+  const s = taskStatus(t, today);
+  if (s.state !== 'on' || !s.due) return null;
+  const history = [...t.history, { due: s.due, outcome, date: today, at: new Date().toISOString() }].slice(-100);
+  return { ...t, history };
+}
+
+function dueText(days: number): string {
+  if (days === 0) return '就是今天';
+  if (days > 0) return days === 1 ? '明天' : `还有 ${days} 天`;
+  return `迟了 ${-days} 天`;
+}
+
+/** Tasks due the same day share one line: 📋 任务（1/1，就是今天）：还 credit card、还 Shopee PayLater */
+export function taskLines(on: TaskStatus[]): string[] {
+  const byDue = new Map<string, TaskStatus[]>();
+  for (const s of on) byDue.set(s.due!, [...(byDue.get(s.due!) ?? []), s]);
+  return [...byDue.entries()].sort(([a], [b]) => a.localeCompare(b))
+    .map(([due, items]) => `📋 任务（${md(due)}，${dueText(items[0].daysLeft!)}）：${items.map(i => i.title).join('、')}`);
+}
+
+export const describeRepeat = (r: TaskRepeat): string =>
+  r.every === 'month' ? `每月 ${r.day} 号`
+    : r.every === 'week' ? `每星期${r.weekdays.map(w => WEEKDAY_ZH[w]).join('、')}`
+      : `每 ${r.n} 天`;
+
 export interface ChatReminders {
   date: string;
   /** Lines to put at the end of the reply, in this order; empty when there is nothing */
@@ -206,12 +335,24 @@ export interface ChatReminders {
   on: { id: string; title: string; occurrence: string; daysLeft: number; point: number }[];
   /** Expense checks with days still missing (skip a day with acknowledge_reminder id + dates) */
   missing: { id: string; title: string; category: string; dates: string[] }[];
+  /** Recurring tasks being reminded (finish_recurring_task) */
+  tasks: { id: string; title: string; due: string; daysLeft: number }[];
+  /** Investment lines being shown: monthly buy (id invest-monthly) and pullback alerts (alert ids) */
+  invest: { id: string; line: string }[];
+}
+
+export interface ChatExtras {
+  tasks?: RecurringTask[];
+  /** Ready-made investment lines (monthly buy not done, open pullback alerts), already filtered for 知道了 */
+  invest?: { id: string; line: string }[];
 }
 
 export function chatReminders(
   reminders: DateReminder[], periods: PeriodRecord[], today: string, supplements: PendingSupplement[] = [],
-  checks: ExpenseCheckInput[] = [], holidays: Set<string> = new Set(),
+  checks: ExpenseCheckInput[] = [], holidays: Set<string> = new Set(), extras: ChatExtras = {},
 ): ChatReminders {
+  const tasksOn = (extras.tasks ?? []).map(t => taskStatus(t, today)).filter(s => s.state === 'on');
+  const invest = extras.invest ?? [];
   const missing = checks
     .map(({ check, loggedDates }) => ({ check, dates: missingExpenseDays(check, loggedDates, holidays, today) }))
     .filter(m => m.dates.length);
@@ -221,7 +362,8 @@ export function chatReminders(
     .sort((a, b) => (a.daysLeft! - b.daysLeft!) || a.title.localeCompare(b.title));
   const lines = [
     periodLine(periods, today), supplementLine(supplements),
-    ...missing.map(m => expenseCheckLine(m.check, m.dates)), ...on.map(s => s.line),
+    ...missing.map(m => expenseCheckLine(m.check, m.dates)), ...invest.map(i => i.line), ...taskLines(tasksOn),
+    ...on.map(s => s.line),
   ].filter((l): l is string => !!l);
   return {
     date: today,
@@ -229,6 +371,8 @@ export function chatReminders(
     text: lines.join('\n'),
     on: on.map(s => ({ id: s.id, title: s.title, occurrence: s.occurrence!, daysLeft: s.daysLeft!, point: s.point! })),
     missing: missing.map(m => ({ id: m.check.id, title: m.check.title, category: m.check.category, dates: m.dates })),
+    tasks: tasksOn.map(s => ({ id: s.id, title: s.title, due: s.due!, daysLeft: s.daysLeft! })),
+    invest,
   };
 }
 

@@ -1,12 +1,11 @@
 // Daily pullback check for the monthly investment plan.
 // Reads a year of closes for every stock the reserve may buy, follows each pullback through its tiers,
-// starts/stops the idle-reserve release, writes alerts and sends them to Telegram.
-import { InvestAlert, SymbolWatch, ClaudeCheck, reserveBalance, monthSummary, monthOf, sgToday, compareWithClaude } from './investPlan.js';
+// starts/stops the idle-reserve release and writes alerts. Kjy sees them as chat reminder lines (no Telegram).
+import { InvestAlert, SymbolWatch, ClaudeCheck, sgToday, compareWithClaude } from './investPlan.js';
 import { claudePullback } from './verifier.js';
 import { fetchDailyCloses } from './prices.js';
-import { CloseResult, evaluate, alertMessage, monthlyMessage } from './pullbackRules.js';
+import { CloseResult, evaluate } from './pullbackRules.js';
 import { getPlan, getState, saveState, getEvents, getAlerts, saveAlert } from './investStore.js';
-import { sendTelegram, telegramConfigured } from './telegram.js';
 import { config } from './config.js';
 
 export interface CheckResult {
@@ -14,17 +13,15 @@ export interface CheckResult {
   reason?: string;
   newAlerts: InvestAlert[];
   watch: Record<string, SymbolWatch>;
-  telegramSent: number;
 }
 
 // Claude checks the numbers behind new tier alerts ('alerts'), every watched stock ('all') or nothing ('none').
 // It never blocks an alert: a mismatch or no answer is written on the alert instead.
-export async function runInvestmentCheck(opts: { notify: boolean; scheduled: boolean; claude?: 'alerts' | 'all' | 'none' }): Promise<CheckResult> {
+export async function runInvestmentCheck(opts: { scheduled: boolean; claude?: 'alerts' | 'all' | 'none' }): Promise<CheckResult> {
   const plan = await getPlan();
-  if (!plan) return { ran: false, reason: 'no plan', newAlerts: [], watch: {}, telegramSent: 0 };
+  if (!plan) return { ran: false, reason: 'no plan', newAlerts: [], watch: {} };
   const [events, alerts, state] = await Promise.all([getEvents(), getAlerts(), getState()]);
   const today = sgToday();
-  const month = monthOf(today);
 
   const closes: Record<string, CloseResult> = {};
   for (const h of plan.holdings.filter(x => x.useReserve)) {
@@ -51,32 +48,12 @@ export async function runInvestmentCheck(opts: { notify: boolean; scheduled: boo
     }
     console.log(`[invest] claude check: ${toCheck.map(sym => `${sym}=${next.watch[sym].claude?.status}`).join(', ')}`);
   }
-  const messages: string[] = [];
-  const balance = reserveBalance(plan, events, month);
-
-  for (const a of newAlerts) {
-    await saveAlert(a);
-    if (plan.telegramPullback) messages.push(alertMessage(plan, a, balance));
-  }
-  if (opts.scheduled) {
-    next.lastCheckDate = today;
-    const s = monthSummary(plan, events, next.release, month);
-    if (plan.telegramMonthly && next.lastMonthlyNotice !== month && s.status === 'pending' && month >= plan.startMonth) {
-      messages.unshift(monthlyMessage(plan, events, next, month));
-      next.lastMonthlyNotice = month;
-    }
-  }
+  for (const a of newAlerts) await saveAlert(a);
+  if (opts.scheduled) next.lastCheckDate = today;
   next.lastCheckAt = new Date().toISOString();
   await saveState(next);
-
-  let telegramSent = 0;
-  if (opts.notify && telegramConfigured()) {
-    for (const m of messages) {
-      if (await sendTelegram(m)) telegramSent++;
-    }
-  }
-  console.log(`[invest] check done: ${newAlerts.length} new alert(s), ${telegramSent} telegram message(s)`);
-  return { ran: true, newAlerts, watch: next.watch, telegramSent };
+  console.log(`[invest] check done: ${newAlerts.length} new alert(s)`);
+  return { ran: true, newAlerts, watch: next.watch };
 }
 
 // Runs once a day after INVEST_CHECK_HOUR (Singapore time). The last run date is kept in Firestore,
@@ -96,7 +73,7 @@ export function startInvestmentScheduler(): void {
     try {
       const state = await getState();
       if (state.lastCheckDate === sgToday(now)) return;
-      await runInvestmentCheck({ notify: true, scheduled: true });
+      await runInvestmentCheck({ scheduled: true });
     } catch (e) {
       console.error('[invest] scheduled check failed:', (e as Error).message);
     } finally {

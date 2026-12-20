@@ -25,7 +25,9 @@ if text:
           "kjy 回应这些日期提醒说「知道了」时，用 mywallet 的 acknowledge_reminder 标记（说这次都不用再提就加 wholeDate=true）；"
           "月经和补充品那两行不用标记，记录了就会消失。"
           "交通费那行：kjy 报金额就用 add_transaction 记（category Transport，date 填那一天）；说那天没坐车、请假或在家工作，"
-          "就用 acknowledge_reminder（id 是 rem-transport，dates 填那几天）。")
+          "就用 acknowledge_reminder（id 是 rem-transport，dates 填那几天）。"
+          "任务那行：做好了用 finish_recurring_task（outcome done），这次不做用 skipped，只说知道了用 acknowledged。"
+          "每月投资：买了用 record_plan_purchase，这个月不买用 skip_plan_month；回调：买了用 record_plan_purchase（带 alertId），不买用 dismiss_investment_alert。")
     print(text)
 ' 2>/dev/null
 exit 0
