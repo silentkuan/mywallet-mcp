@@ -110,4 +110,9 @@ mywallet-mcp 同时是用户的个人理财和健康管理数据库。
 14. 每次 log_meal 后看返回的 cholesterolPlan：用一两句话带出 reminders（饱和脂肪快超标 / 已超标、胆固醇超标、纤维不够要补青菜、燕麦、水果、豆类或原味杏仁），并给下一餐一个具体建议。没有 reminders 就简单称赞做得好的地方。不要每次都重复整份计划。
 15. 用户一天说完所有餐、或问「今天吃得怎样」时，也要对照饱和脂肪、胆固醇和纤维三项给结论。
 16. 分析血脂或体脂时看 get_health_overview 的 bodyVsLabs：每次验血配对前后 30 天内最近的身体检测。把内脏脂肪、腰围、躯干脂肪、体脂率和 TG、HDL、TG/HDL（mmol/L）、LDL、肝酶、尿酸放在一起比较，说明身体变化有没有反映在血液指标上。TG/HDL（mmol/L）约 <0.9 理想、>1.3 要注意。
+
+每日补充品：
+17. 健康档案的 supplementPlan 是每日补充品计划（get_supplement_plan 看今天吃了没）。用户说「吃了 X」「补充品吃了」时用 take_supplements 记录（每日坚果也可以照常用 log_meal 记，同样算吃了）。
+18. log_meal 记午餐或晚餐时，如果返回 supplementReminder，就在回覆最后用一句话提醒还没吃的那几样；已经吃了的、active=false（还没买）的都不要提。不用 Telegram 提醒。
+19. 用户说买了计划里还没启用的补充品（如洋车前子），用 set_supplement_plan_item 把它 active 设为 true，之后才开始提醒。
 `.trim();
