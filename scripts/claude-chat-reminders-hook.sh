@@ -23,7 +23,9 @@ except Exception:
 if text:
     print("mywallet 聊天提醒（今天，新加坡时间）：请把下面这几行原样放在这次回复的最后，前面空一行，不要改写或省略。"
           "kjy 回应这些日期提醒说「知道了」时，用 mywallet 的 acknowledge_reminder 标记（说这次都不用再提就加 wholeDate=true）；"
-          "月经和补充品那两行不用标记，记录了就会消失。")
+          "月经和补充品那两行不用标记，记录了就会消失。"
+          "交通费那行：kjy 报金额就用 add_transaction 记（category Transport，date 填那一天）；说那天没坐车、请假或在家工作，"
+          "就用 acknowledge_reminder（id 是 rem-transport，dates 填那几天）。")
     print(text)
 ' 2>/dev/null
 exit 0

@@ -21,7 +21,7 @@ const ZH: Record<string, string> = {
 };
 
 interface HolidayRow { date: string; holiday: string }
-interface Meta { id: string; keys: string[]; pastDatasets: string[]; lastRun?: string }
+interface Meta { id: string; keys: string[]; pastDatasets: string[]; dates: string[]; lastRun?: string }
 
 const baseName = (h: string) => h.replace(/[’`]/g, "'").replace(/\s*\((observed|in lieu)\)\s*$/i, '').trim();
 const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
@@ -53,10 +53,15 @@ async function getJson(url: string): Promise<unknown> {
   return res.json();
 }
 
+/** Every public holiday date seen so far (also past ones) — expense checks don't count them as workdays. */
+export async function publicHolidayDates(): Promise<Set<string>> {
+  return new Set((await loadMeta()).dates);
+}
+
 async function loadMeta(): Promise<Meta> {
   const docs = await fetchCollection(collectionPath(META));
   const m = docs.find(d => d['id'] === META_ID && !d['_decryptionFailed']) as unknown as Meta | undefined;
-  return { id: META_ID, keys: m?.keys ?? [], pastDatasets: m?.pastDatasets ?? [], lastRun: m?.lastRun };
+  return { id: META_ID, keys: m?.keys ?? [], pastDatasets: m?.pastDatasets ?? [], dates: m?.dates ?? [], lastRun: m?.lastRun };
 }
 
 export async function syncPublicHolidays(): Promise<{ added: string[]; skipped: number }> {
@@ -74,6 +79,7 @@ export async function syncPublicHolidays(): Promise<{ added: string[]; skipped: 
   for (const id of datasets.filter(d => !meta.pastDatasets.includes(d))) {
     const data = await getJson(DATASET_URL(id)) as { result?: { records?: HolidayRow[] } };
     const rows = (data.result?.records ?? []).filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && r.holiday);
+    meta.dates = [...new Set([...meta.dates, ...rows.map(r => r.date)])].sort();
     if (rows.length && rows.every(r => r.date.slice(0, 4) < year)) { meta.pastDatasets.push(id); continue; }
     for (const h of groupHolidays(rows.filter(r => r.date >= today))) {
       if (meta.keys.includes(h.key)) continue;

@@ -137,6 +137,66 @@ export function supplementLine(pending: PendingSupplement[]): string | null {
   return `💊 补充品：今天还没吃 ${pending.map(p => (p.dose ? `${p.name}（${p.dose}）` : p.name)).join('、')}`;
 }
 
+// ── Expense checks (e.g. yesterday's transport fee) ─────────────────────────
+
+/** Reminds about workdays with no expense of a category yet, e.g. the transport fee. Clears itself once logged. */
+export interface ExpenseCheck {
+  id: string;
+  kind: 'expenseCheck';
+  title: string;            // e.g. 交通费
+  emoji?: string;
+  /** Expense category to look for, e.g. Transport */
+  category: string;
+  /** Days of the week to check, 0 = Sunday … 6 = Saturday */
+  weekdays: number[];
+  /** How many days back to look (yesterday and earlier); older gaps are left alone */
+  lookbackDays: number;
+  /** Days kjy said need nothing (no ride, leave, worked from home) */
+  skipDates: string[];
+  /** Days before this are never checked */
+  startDate?: string;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export const TRANSPORT_CHECK_ID = 'rem-transport';
+export const WORKDAYS = [1, 2, 3, 4, 5];
+const WEEKDAY_ZH = ['日', '一', '二', '三', '四', '五', '六'];
+
+export const addDays = (d: string, n: number): string => {
+  const t = new Date(`${d}T00:00:00Z`);
+  t.setUTCDate(t.getUTCDate() + n);
+  return t.toISOString().slice(0, 10);
+};
+const weekday = (d: string) => new Date(`${d}T00:00:00Z`).getUTCDay();
+
+/** Days (oldest first) in the look-back window, up to yesterday, that should have the expense but don't. */
+export function missingExpenseDays(c: ExpenseCheck, loggedDates: Set<string>, holidays: Set<string>, today: string): string[] {
+  if (!c.isActive) return [];
+  const out: string[] = [];
+  for (let i = c.lookbackDays; i >= 1; i--) {
+    const d = addDays(today, -i);
+    if (c.startDate && d < c.startDate) continue;
+    if (!c.weekdays.includes(weekday(d)) || holidays.has(d) || c.skipDates.includes(d) || loggedDates.has(d)) continue;
+    out.push(d);
+  }
+  return out;
+}
+
+export function expenseCheckLine(c: ExpenseCheck, missing: string[]): string | null {
+  if (!missing.length) return null;
+  return `${c.emoji || '🧾'} ${c.title}：${missing.map(d => `${md(d)}（${WEEKDAY_ZH[weekday(d)]}）`).join('、')} 还没记`;
+}
+
+/** "That day needs nothing": skip these days (default: all missing ones); drops skips older than the window. */
+export function skipExpenseDays(c: ExpenseCheck, days: string[], today: string): ExpenseCheck {
+  const from = addDays(today, -c.lookbackDays);
+  return { ...c, skipDates: [...new Set([...c.skipDates, ...days])].filter(d => d >= from).sort() };
+}
+
+export interface ExpenseCheckInput { check: ExpenseCheck; loggedDates: Set<string> }
+
 export interface ChatReminders {
   date: string;
   /** Lines to put at the end of the reply, in this order; empty when there is nothing */
@@ -144,21 +204,31 @@ export interface ChatReminders {
   text: string;
   /** Date reminders currently on (ids for acknowledge_reminder) */
   on: { id: string; title: string; occurrence: string; daysLeft: number; point: number }[];
+  /** Expense checks with days still missing (skip a day with acknowledge_reminder id + dates) */
+  missing: { id: string; title: string; category: string; dates: string[] }[];
 }
 
 export function chatReminders(
   reminders: DateReminder[], periods: PeriodRecord[], today: string, supplements: PendingSupplement[] = [],
+  checks: ExpenseCheckInput[] = [], holidays: Set<string> = new Set(),
 ): ChatReminders {
+  const missing = checks
+    .map(({ check, loggedDates }) => ({ check, dates: missingExpenseDays(check, loggedDates, holidays, today) }))
+    .filter(m => m.dates.length);
   const on = reminders
     .map(r => reminderStatus(r, today))
     .filter(s => s.state === 'on')
     .sort((a, b) => (a.daysLeft! - b.daysLeft!) || a.title.localeCompare(b.title));
-  const lines = [periodLine(periods, today), supplementLine(supplements), ...on.map(s => s.line)].filter((l): l is string => !!l);
+  const lines = [
+    periodLine(periods, today), supplementLine(supplements),
+    ...missing.map(m => expenseCheckLine(m.check, m.dates)), ...on.map(s => s.line),
+  ].filter((l): l is string => !!l);
   return {
     date: today,
     lines,
     text: lines.join('\n'),
     on: on.map(s => ({ id: s.id, title: s.title, occurrence: s.occurrence!, daysLeft: s.daysLeft!, point: s.point! })),
+    missing: missing.map(m => ({ id: m.check.id, title: m.check.title, category: m.check.category, dates: m.dates })),
   };
 }
 

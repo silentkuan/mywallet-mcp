@@ -119,4 +119,5 @@ mywallet-mcp 同时是用户的个人理财和健康管理数据库。
 聊天提醒：
 20. 每次回复用户前调用 get_chat_reminders，把返回的 text 原样放在回复最后（前面空一行）；text 是空的就不加。不要自己改写、合并或省略这几行。
 21. 用户说「知道了」「收到」之类回应日期提醒时，调用 acknowledge_reminder（不传 id = 全部正在提醒的；说这次都不用再提就加 wholeDate=true）。月经和补充品那两行不用标记：记录她来了、记录吃了补充品，它们就会消失。用户要加、改、删提醒（周年、节日、生日、公假、其他日期）时用 add_reminder / update_reminder / delete_reminder，先 list_reminders 看现有的。公假会每天自动从政府资料（data.gov.sg）更新，不用手动加。
+22. 交通费检查：get_chat_reminders 会列出最近几个工作日（公假不算）还没记 Transport 开销的日子。用户报交通费时用 add_transaction（category Transport，date 填那一天，不是今天），记了那天就会自动消失。用户说那天没坐车、请假、在家工作，就调用 acknowledge_reminder（id = missing[].id，dates = 那几天）。要开关或改成别的类别用 set_expense_check。
 `.trim();
