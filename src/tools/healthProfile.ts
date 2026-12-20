@@ -4,6 +4,7 @@ import {
   HEALTH_PROFILE_DOC, NUTRIENT_KEYS, DEFAULT_NUTRITION_TARGETS, NutritionTargets, TargetRange,
   targetRangeSchema, getHealthNamedDoc, saveHealthNamedDoc, mergePatch, jsonResult, nowISO,
 } from './healthCommon.js';
+import type { SupplementPlanItem } from './supplementPlan.js';
 
 export const HEALTH_GOALS = ['fat_loss', 'muscle_gain', 'lower_cholesterol', 'lower_blood_sugar', 'lower_blood_pressure', 'endurance', 'maintain'] as const;
 
@@ -28,6 +29,7 @@ export interface HealthProfile {
   medicalConditions?: string[];
   medications?: string[];
   nutritionTargets?: NutritionTargets;
+  supplementPlan?: SupplementPlanItem[];   // edited with set_supplement_plan_item
   updatedAt?: string;
 }
 
