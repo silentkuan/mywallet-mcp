@@ -68,6 +68,10 @@ export function nextOccurrence(r: Pick<DateReminder, 'date' | 'yearly'>, today: 
   return thisYear >= today ? thisYear : inYear(year + 1);
 }
 
+// Multi-day public holidays carry their span in the note, e.g. 2/6–2/8（2/8 补假）
+const when = (r: DateReminder, occurrence: string) =>
+  r.category === 'holiday' && !r.yearly && r.note && r.note.startsWith(md(occurrence)) ? r.note : md(occurrence);
+
 function countdown(days: number): string {
   if (days === 0) return '就是今天！';
   if (days === 1) return '明天就到';
@@ -86,7 +90,7 @@ export function reminderStatus(r: DateReminder, today: string): ReminderStatus {
   const state: ReminderState = !r.isActive ? 'off' : point === null ? 'waiting' : acked ? 'acknowledged' : 'on';
   const title = years && years > 0 ? `${r.title}（${years} 周年）` : r.title;
   const line = state === 'on'
-    ? `${r.emoji || EMOJI[r.category]} ${LABEL[r.category]}：${title} ${md(occurrence)}，${countdown(daysLeft)}`
+    ? `${r.emoji || EMOJI[r.category]} ${LABEL[r.category]}：${title} ${when(r, occurrence)}，${countdown(daysLeft)}`
     : null;
   return { ...base, occurrence, daysLeft, point, state, years, line };
 }
