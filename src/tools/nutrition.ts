@@ -6,6 +6,7 @@ import {
   optionalNutrientShape, saveHealthDoc, listHealthDocs, getHealthDoc, deleteHealthDoc,
 } from './healthCommon.js';
 import { loadHealthProfile, effectiveTargets, HealthProfile } from './healthProfile.js';
+import { supplementCheck } from './supplementPlan.js';
 
 const MEALS = HEALTH_COLLECTIONS.meals;
 const WATER = HEALTH_COLLECTIONS.water;
@@ -225,7 +226,8 @@ export function registerNutritionTools(server: McpServer): void {
       await saveHealthDoc(MEALS, id, meal as Record<string, unknown>);
       const [day, profile] = await Promise.all([nutritionSummary(rest.date, rest.date), loadHealthProfile()]);
       const totals = day.daily[0]?.totals;
-      return jsonResult({ success: true, meal, dayTotals: totals, dayVsTarget: day.vsTarget, cholesterolPlan: cholesterolPlanCheck(profile, totals) });
+      const supplements = await supplementCheck(profile, rest.date, rest.mealType);
+      return jsonResult({ success: true, meal, dayTotals: totals, dayVsTarget: day.vsTarget, cholesterolPlan: cholesterolPlanCheck(profile, totals), supplementReminder: supplements });
     }
   );
 

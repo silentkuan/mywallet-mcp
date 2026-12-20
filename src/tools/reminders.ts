@@ -5,8 +5,12 @@ import { z } from 'zod';
 import { collectionPath, fetchCollection, upsertDoc, deleteDocById } from '../firestore.js';
 import { sgToday } from '../investPlan.js';
 import { listPeriods } from './her.js';
+import { supplementStatus } from './supplementPlan.js';
+import { listMeals } from './nutrition.js';
+import { syncPublicHolidays } from '../holidaySync.js';
 import {
   DateReminder, DEFAULT_LEAD_DAYS, chatReminders, reminderStatus, acknowledge, normaliseLeadDays,
+  dueSupplementTimings, type PendingSupplement,
 } from '../chatReminders.js';
 
 const COLLECTION = 'reminderRules';
@@ -25,16 +29,28 @@ export async function listDateReminders(): Promise<DateReminder[]> {
 const save = (r: DateReminder) =>
   upsertDoc(collectionPath(COLLECTION), r.id, { ...r, updatedAt: new Date().toISOString() } as unknown as Record<string, unknown>);
 
+// Active plan items due so far today and not taken yet
+async function pendingSupplements(date: string): Promise<PendingSupplement[]> {
+  const [status, meals] = await Promise.all([supplementStatus(date), listMeals(date, date)]);
+  if (!status.some(i => i.active)) return [];
+  // For another day (testing) count the whole day as passed
+  const hour = date === sgToday() ? (new Date().getUTCHours() + 8) % 24 : 24;
+  const due = dueSupplementTimings(meals.map(m => String(m.mealType)), hour);
+  return status
+    .filter(i => i.active && due.includes(i.timing) && !i.takenBy)
+    .map(i => ({ name: i.name, dose: i.dose, timing: i.timing }));
+}
+
 export async function getChatReminders(today = sgToday()) {
-  const [reminders, periods] = await Promise.all([listDateReminders(), listPeriods()]);
-  return chatReminders(reminders, periods, today);
+  const [reminders, periods, supplements] = await Promise.all([listDateReminders(), listPeriods(), pendingSupplements(today)]);
+  return chatReminders(reminders, periods, today, supplements);
 }
 
 export function registerReminderTools(server: McpServer): void {
 
   server.tool(
     'get_chat_reminders',
-    '聊天提醒：按今天（新加坡日期）算好要附在回复结尾的几行字（节日/周年/公假倒数、她的月经准备期或经期）。每次回复用户前都调用一次，把 text 原样放在回复最后；text 是空的就什么都不加。用户说「知道了」时用 acknowledge_reminder。',
+    '聊天提醒：按今天（新加坡日期）算好要附在回复结尾的几行字（她的月经快到了或晚了、今天还没吃的补充品、节日/周年/公假倒数）。每次回复用户前都调用一次，把 text 原样放在回复最后；text 是空的就什么都不加。用户说「知道了」时用 acknowledge_reminder。',
     { date: DATE.optional().describe('默认今天（新加坡）；测试用') },
     async ({ date }) => json(await getChatReminders(date ?? sgToday())),
   );
@@ -132,5 +148,12 @@ export function registerReminderTools(server: McpServer): void {
       await deleteDocById(collectionPath(COLLECTION), id);
       return json({ success: true, deleted: { id, title: r.title } });
     },
+  );
+
+  server.tool(
+    'sync_public_holidays',
+    '马上从政府资料（data.gov.sg）更新新加坡公假提醒（平时每天自动跑一次）。已经加过或被删掉的不会重复加。',
+    {},
+    async () => json({ success: true, ...(await syncPublicHolidays()) }),
   );
 }

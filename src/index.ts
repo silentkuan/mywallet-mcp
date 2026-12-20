@@ -18,6 +18,7 @@ import { registerBodyScanTools } from './tools/bodyScans.js';
 import { registerLabReportTools } from './tools/labReports.js';
 import { registerWorkoutTools } from './tools/workouts.js';
 import { registerDailyMetricsTools } from './tools/dailyMetrics.js';
+import { registerSupplementPlanTools } from './tools/supplementPlan.js';
 import { registerHealthOverviewTools, HEALTH_INSTRUCTIONS } from './tools/healthOverview.js';
 import { registerEnergyTools } from './tools/energy.js';
 import { registerTravelTools } from './tools/travel.js';
@@ -31,6 +32,7 @@ import { startInvestmentScheduler } from './pullbackChecker.js';
 import { registerHerTools } from './tools/her.js';
 import { registerOpenclawFileRoutes } from './openclawFilesRoutes.js';
 import { createDbApi } from './dbApi.js';
+import { startHolidaySync } from './holidaySync.js';
 
 // Set up Express HTTP server with StreamableHTTP transport
 const app = express();
@@ -92,6 +94,7 @@ app.all('/mcp', requireBearerToken, async (req, res) => {
   registerLabReportTools(server);
   registerWorkoutTools(server);
   registerDailyMetricsTools(server);
+  registerSupplementPlanTools(server);
   registerHealthOverviewTools(server);
   registerEnergyTools(server);
   registerTravelTools(server);
@@ -123,4 +126,5 @@ app.listen(config.PORT, () => {
   console.log(`   User ID      : ${config.TARGET_USER_ID}`);
   seedCoachModes().catch(err => console.error('Failed to seed coach modes:', err));
   startInvestmentScheduler();
+  startHolidaySync();
 });

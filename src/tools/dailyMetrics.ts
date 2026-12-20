@@ -27,7 +27,7 @@ const metricsShape = {
 const metricsObject = z.object(metricsShape);
 export type DailyMetrics = z.infer<typeof metricsObject> & { id: string; date: string; updatedAt: string };
 
-export type SupplementLog = { id: string; date: string; name: string; dose?: string; time?: string; notes?: string; createdAt: string };
+export type SupplementLog = { id: string; date: string; name: string; dose?: string; time?: string; notes?: string; planItemId?: string; createdAt: string };
 
 export async function listDailyMetrics(startDate?: string, endDate?: string): Promise<DailyMetrics[]> {
   const m = await listHealthDocs<DailyMetrics>(METRICS, startDate, endDate);
@@ -86,6 +86,7 @@ export function registerDailyMetricsTools(server: McpServer): void {
       dose: z.string().optional().describe('如「1 勺 30g」「1000 IU」'),
       time: z.string().optional().describe('HH:mm'),
       notes: z.string().optional(),
+      planItemId: z.string().optional().describe('每日补充品计划的项目 id（计划里的项目建议直接用 take_supplements）'),
     },
     async ({ date, ...rest }) => {
       const id = generateId('supp');

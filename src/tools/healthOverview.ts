@@ -111,7 +111,12 @@ mywallet-mcp 同时是用户的个人理财和健康管理数据库。
 15. 用户一天说完所有餐、或问「今天吃得怎样」时，也要对照饱和脂肪、胆固醇和纤维三项给结论。
 16. 分析血脂或体脂时看 get_health_overview 的 bodyVsLabs：每次验血配对前后 30 天内最近的身体检测。把内脏脂肪、腰围、躯干脂肪、体脂率和 TG、HDL、TG/HDL（mmol/L）、LDL、肝酶、尿酸放在一起比较，说明身体变化有没有反映在血液指标上。TG/HDL（mmol/L）约 <0.9 理想、>1.3 要注意。
 
+每日补充品：
+17. 健康档案的 supplementPlan 是每日补充品计划（get_supplement_plan 看今天吃了没）。用户说「吃了 X」「补充品吃了」时用 take_supplements 记录（每日坚果也可以照常用 log_meal 记，同样算吃了）。
+18. 还没吃的补充品会出现在 get_chat_reminders 的 text 里（记了午餐 / 晚餐之后，或过了下午两点 / 晚上八点），跟着聊天提醒一起放在回复最后，不用再另外提醒；已经吃了的、active=false（还没买）的都不会出现。不用 Telegram 提醒。
+19. 用户说买了计划里还没启用的补充品（如洋车前子），用 set_supplement_plan_item 把它 active 设为 true，之后才开始提醒。
+
 聊天提醒：
-17. 每次回复用户前调用 get_chat_reminders，把返回的 text 原样放在回复最后（前面空一行）；text 是空的就不加。不要自己改写、合并或省略这几行。
-18. 用户说「知道了」「收到」之类回应这些提醒时，调用 acknowledge_reminder（不传 id = 全部正在提醒的）。用户要加、改、删提醒（周年、节日、生日、公假、其他日期）时用 add_reminder / update_reminder / delete_reminder，先 list_reminders 看现有的。
+20. 每次回复用户前调用 get_chat_reminders，把返回的 text 原样放在回复最后（前面空一行）；text 是空的就不加。不要自己改写、合并或省略这几行。
+21. 用户说「知道了」「收到」之类回应日期提醒时，调用 acknowledge_reminder（不传 id = 全部正在提醒的；说这次都不用再提就加 wholeDate=true）。月经和补充品那两行不用标记：记录她来了、记录吃了补充品，它们就会消失。用户要加、改、删提醒（周年、节日、生日、公假、其他日期）时用 add_reminder / update_reminder / delete_reminder，先 list_reminders 看现有的。公假会每天自动从政府资料（data.gov.sg）更新，不用手动加。
 `.trim();

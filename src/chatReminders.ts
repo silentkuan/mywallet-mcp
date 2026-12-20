@@ -18,6 +18,8 @@ export interface DateReminder {
   /** Days before the date to remind, e.g. [60, 30, 7, 1, 0] */
   leadDays: number[];
   note?: string;
+  /** Where it came from when not added by hand, e.g. 'data.gov.sg' */
+  source?: string;
   isActive: boolean;
   /** Last reminder point kjy acknowledged ("知道了") */
   ack?: { occurrence: string; lead: number; at: string };
@@ -114,6 +116,23 @@ export function periodLine(records: PeriodRecord[], today: string): string | nul
   return `🩸 提醒：她比预计（${when}）晚了 ${-d} 天，来了记得记录`;
 }
 
+// ── Daily supplements ───────────────────────────────────────────────────────
+
+export type SupplementTiming = 'morning' | 'lunch' | 'dinner';
+export interface PendingSupplement { name: string; dose?: string; timing: SupplementTiming }
+
+/** Timings due so far today: after lunch (logged, or 2 pm) morning + lunch; after dinner (logged, or 8 pm) all. */
+export function dueSupplementTimings(mealTypesToday: string[], sgHour: number): SupplementTiming[] {
+  if (mealTypesToday.includes('dinner') || sgHour >= 20) return ['morning', 'lunch', 'dinner'];
+  if (mealTypesToday.includes('lunch') || sgHour >= 14) return ['morning', 'lunch'];
+  return [];
+}
+
+export function supplementLine(pending: PendingSupplement[]): string | null {
+  if (!pending.length) return null;
+  return `💊 补充品：今天还没吃 ${pending.map(p => (p.dose ? `${p.name}（${p.dose}）` : p.name)).join('、')}`;
+}
+
 export interface ChatReminders {
   date: string;
   /** Lines to put at the end of the reply, in this order; empty when there is nothing */
@@ -123,12 +142,14 @@ export interface ChatReminders {
   on: { id: string; title: string; occurrence: string; daysLeft: number; point: number }[];
 }
 
-export function chatReminders(reminders: DateReminder[], periods: PeriodRecord[], today: string): ChatReminders {
+export function chatReminders(
+  reminders: DateReminder[], periods: PeriodRecord[], today: string, supplements: PendingSupplement[] = [],
+): ChatReminders {
   const on = reminders
     .map(r => reminderStatus(r, today))
     .filter(s => s.state === 'on')
     .sort((a, b) => (a.daysLeft! - b.daysLeft!) || a.title.localeCompare(b.title));
-  const lines = [periodLine(periods, today), ...on.map(s => s.line)].filter((l): l is string => !!l);
+  const lines = [periodLine(periods, today), supplementLine(supplements), ...on.map(s => s.line)].filter((l): l is string => !!l);
   return {
     date: today,
     lines,
