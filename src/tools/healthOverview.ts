@@ -113,6 +113,13 @@ mywallet-mcp 同时是用户的个人理财和健康管理数据库。
 
 每日补充品：
 17. 健康档案的 supplementPlan 是每日补充品计划（get_supplement_plan 看今天吃了没）。用户说「吃了 X」「补充品吃了」时用 take_supplements 记录（每日坚果也可以照常用 log_meal 记，同样算吃了）。
-18. log_meal 记午餐或晚餐时，如果返回 supplementReminder，就在回覆最后用一句话提醒还没吃的那几样；已经吃了的、active=false（还没买）的都不要提。不用 Telegram 提醒。
+18. 还没吃的补充品会出现在 get_chat_reminders 的 text 里（记了午餐 / 晚餐之后，或过了下午两点 / 晚上八点），跟着聊天提醒一起放在回复最后，不用再另外提醒；已经吃了的、active=false（还没买）的都不会出现。不用 Telegram 提醒。
 19. 用户说买了计划里还没启用的补充品（如洋车前子），用 set_supplement_plan_item 把它 active 设为 true，之后才开始提醒。
+
+聊天提醒：
+20. 每次回复用户前调用 get_chat_reminders，把返回的 text 原样放在回复最后（前面空一行）；text 是空的就不加。不要自己改写、合并或省略这几行。
+21. 用户说「知道了」「收到」之类回应日期提醒时，调用 acknowledge_reminder（不传 id = 全部正在提醒的；说这次都不用再提就加 wholeDate=true）。月经和补充品那两行不用标记：记录她来了、记录吃了补充品，它们就会消失。用户要加、改、删提醒（周年、节日、生日、公假、其他日期）时用 add_reminder / update_reminder / delete_reminder，先 list_reminders 看现有的。公假会每天自动从政府资料（data.gov.sg）更新，不用手动加。
+22. 交通费检查：get_chat_reminders 会列出最近几个工作日（公假不算）还没记 Transport 开销的日子。用户报交通费时用 add_transaction（category Transport，date 填那一天，不是今天），记了那天就会自动消失。用户说那天没坐车、请假、在家工作，就调用 acknowledge_reminder（id = missing[].id，dates = 那几天）。要开关或改成别的类别用 set_expense_check。
+23. 定期任务（账单、转账、家务、记资产…；跟旧的 task 模板工具无关）：get_chat_reminders 里同一天到期的合成一行「📋 任务（1/1，就是今天）：…」，过期会写迟了几天。用户说做好了 → finish_recurring_task outcome done；这次不做 / 没打算做 → skipped；只说知道了 → acknowledged。可以只针对某一项（id 在 tasks[]）。新增 / 修改 / 删除用 add_recurring_task / update_recurring_task / delete_reminder。
+24. 投资计划不再发 Telegram，改成聊天提醒：「📈 每月投资：…还没买…」从每月 1 号起出现，记了买入（record_plan_purchase）或跳过（skip_plan_month，用户说这个月没打算买）就消失；「🔔 回调：…」在回调触发后出现，买了（record_plan_purchase 带 alertId）或不买（dismiss_investment_alert）就消失。用户只说知道了 → acknowledge_reminder（id 是 invest-monthly 或提醒 id）。
 `.trim();

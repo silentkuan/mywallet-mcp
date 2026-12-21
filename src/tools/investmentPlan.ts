@@ -81,8 +81,8 @@ export function registerInvestmentPlanTools(server: McpServer): void {
       threeTierFrom: z.number().min(0).optional().describe('回调资金达到这个数用三档，否则两档（默认 5000）'),
       idleMonths: z.number().int().min(1).optional().describe('回调资金多久没用就开始释放（默认 12）'),
       releaseMonths: z.number().int().min(1).optional().describe('分几个月释放（默认 6）'),
-      telegramMonthly: z.boolean().optional().describe('每月 1 号 Telegram 提醒本月要买什么'),
-      telegramPullback: z.boolean().optional().describe('回调触发时 Telegram 提醒'),
+      telegramMonthly: z.boolean().optional().describe('每月 1 号起在聊天结尾提醒本月要买什么，直到记了买入/跳过或用户说知道了（字段名沿用旧的）'),
+      telegramPullback: z.boolean().optional().describe('回调触发时在聊天结尾提醒，直到买了、忽略或用户说知道了（字段名沿用旧的）'),
     },
     async (input) => {
       const thisMonth = monthOf(sgToday());
@@ -228,11 +228,10 @@ export function registerInvestmentPlanTools(server: McpServer): void {
 
   server.tool(
     'check_pullback_now',
-    '立刻检查一次回调（平时每天新加坡时间早上自动检查）。notify=true 时新提醒也会发 Telegram。useClaude=true 时让 Claude 上网独立核对每只股票的收盘价和 52 周最高价（约 1–3 分钟）；否则 Claude 只核对新触发的提醒。',
+    '立刻检查一次回调（平时每天新加坡时间早上自动检查）。新提醒会出现在 get_chat_reminders。useClaude=true 时让 Claude 上网独立核对每只股票的收盘价和 52 周最高价（约 1–3 分钟）；否则 Claude 只核对新触发的提醒。',
     {
-      notify: z.boolean().optional().describe('默认 false'),
       useClaude: z.boolean().optional().describe('让 Claude 核对所有监测中的股票，默认 false'),
     },
-    async ({ notify, useClaude }) => json(await runInvestmentCheck({ notify: notify ?? false, scheduled: false, claude: useClaude ? 'all' : 'alerts' })),
+    async ({ useClaude }) => json(await runInvestmentCheck({ scheduled: false, claude: useClaude ? 'all' : 'alerts' })),
   );
 }

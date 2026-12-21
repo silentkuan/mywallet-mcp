@@ -65,7 +65,7 @@ export async function supplementCheck(profile: HealthProfile, date: string, meal
   if (!pending.length) return undefined;
   return {
     notTakenYet: pending.map(i => ({ id: i.id, name: i.name, dose: i.dose, timing: TIMING_LABEL[i.timing] })),
-    instruction: '在回覆最后用一句话提醒用户还没吃的补充品（只列 notTakenYet 里的，已经吃了的不要提）。用户说吃了，就用 take_supplements 记下来。',
+    instruction: '这几样也会出现在 get_chat_reminders 的 text 里，跟着聊天提醒放在回复最后，不用另外再提一次。用户说吃了，就用 take_supplements 记下来。',
   };
 }
 
