@@ -33,6 +33,7 @@ import { registerHerTools } from './tools/her.js';
 import { registerOpenclawFileRoutes } from './openclawFilesRoutes.js';
 import { createDbApi } from './dbApi.js';
 import { startHolidaySync } from './holidaySync.js';
+import { startPriceHistoryJob } from './priceHistory.js';
 
 // Set up Express HTTP server with StreamableHTTP transport
 const app = express();
@@ -127,4 +128,5 @@ app.listen(config.PORT, () => {
   seedCoachModes().catch(err => console.error('Failed to seed coach modes:', err));
   startInvestmentScheduler();
   startHolidaySync();
+  startPriceHistoryJob();
 });

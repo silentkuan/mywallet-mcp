@@ -6,6 +6,7 @@ import { getAuth } from 'firebase-admin/auth';
 import { config } from './config.js';
 import { db } from './firebase.js';
 import { dbEvents, isCollectionPath, isDocPath, type DocData } from './pgStore.js';
+import { cleanRefs, getPriceHistory } from './priceHistory.js';
 
 const MAX_WRITES = 500;
 // Firestore ids may hold almost any character except '/'
@@ -82,6 +83,13 @@ export function createDbApi(): Router {
     const path = checkPath(req.body?.path, req.uid!, 'doc');
     const snap = await db.doc(path).get();
     res.json({ exists: snap.exists, data: snap.exists ? snap.data() : null });
+  }));
+
+  // Daily closing prices (public market data, shared by all users) for the Stock page's look-back view
+  router.post('/prices', handle(async (req, res) => {
+    let refs;
+    try { refs = cleanRefs(req.body?.symbols); } catch (e) { throw new BadRequest((e as Error).message); }
+    res.json(await getPriceHistory(refs, typeof req.body?.from === 'string' ? req.body.from : undefined));
   }));
 
   router.post('/list', handle(async (req, res) => {

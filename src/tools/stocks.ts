@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { collectionPath, fetchCollection, upsertDoc, deleteDocById } from '../firestore.js';
 import { StockTransaction, StockMarket, StockAction, Currency } from '../types.js';
+import { cleanRefs, getPriceHistory } from '../priceHistory.js';
 
 const COLLECTION = 'stocks';
 
@@ -120,6 +121,43 @@ export function registerStockTools(server: McpServer): void {
       return {
         content: [{ type: 'text', text: JSON.stringify({ success: true, deleted: id }) }],
       };
+    }
+  );
+  // Stored daily closes (same data as the web Stock page's look-back view)
+  server.tool(
+    'get_price_history',
+    'Daily closing prices of stocks between two dates, from the stored price history (Yahoo, fetched once then kept up to date). '
+      + 'Returns, per stock, the close before the period starts, the last close in the period, change %, high and low; '
+      + 'the daily closes too when the period is 62 days or less. Use it for "how did X do last month / in 2025 / since <date>".',
+    {
+      symbols: z.array(z.object({ symbol: z.string(), market: z.enum(['US', 'MY', 'SG', 'NASDAQ', 'NYSE', 'KLSE', 'SGX']) })).min(1).max(30),
+      from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('First day of the period (YYYY-MM-DD)'),
+      to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Last day of the period, default today'),
+    },
+    async ({ symbols, from, to }) => {
+      const end = to ?? new Date().toISOString().slice(0, 10);
+      // a week earlier so the close before the first day is known
+      const lookFrom = new Date(Date.parse(from) - 10 * 86400_000).toISOString().slice(0, 10);
+      const { series, errors } = await getPriceHistory(cleanRefs(symbols), lookFrom);
+      const out = Object.entries(series).map(([key, s]) => {
+        const idx = s.dates.map((d, i) => ({ d, c: s.closes[i] }));
+        const before = idx.filter(p => p.d < from).pop();
+        const inside = idx.filter(p => p.d >= from && p.d <= end);
+        const last = inside[inside.length - 1];
+        const base = before ?? inside[0];
+        const closes = inside.map(p => p.c);
+        return {
+          stock: key, currency: s.currency,
+          startClose: base ? { date: base.d, close: base.c } : null,
+          endClose: last ? { date: last.d, close: last.c } : null,
+          changePct: base && last ? Math.round((last.c / base.c - 1) * 10000) / 100 : null,
+          high: closes.length ? Math.max(...closes) : null,
+          low: closes.length ? Math.min(...closes) : null,
+          tradingDays: inside.length,
+          daily: inside.length <= 62 ? inside.map(p => [p.d, p.c]) : undefined,
+        };
+      });
+      return { content: [{ type: 'text', text: JSON.stringify({ from, to: end, stocks: out, errors }, null, 2) }] };
     }
   );
 }
